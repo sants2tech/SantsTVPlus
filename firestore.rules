@@ -1,0 +1,326 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isParentUserOwner(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.ownerId == request.auth.uid;
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'email',
+          'displayName',
+          'providerId',
+          'parentalPassword',
+          'autoOpenLastChannel',
+          'lastLiveChannelId',
+          'lastLiveChannelName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'email',
+          'displayName',
+          'providerId',
+          'parentalPassword',
+          'autoOpenLastChannel',
+          'lastLiveChannelId',
+          'lastLiveChannelName',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.email is string && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.providerId is string && data.providerId.size() >= 1 && data.providerId.size() <= 64
+        && data.parentalPassword is string && data.parentalPassword.size() >= 4 && data.parentalPassword.size() <= 12 && data.parentalPassword.matches('^[0-9]{4,12}$')
+        && data.autoOpenLastChannel is bool
+        && data.lastLiveChannelId is string && data.lastLiveChannelId.size() <= 128
+        && data.lastLiveChannelName is string && data.lastLiveChannelName.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchProgress(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'itemId',
+          'view',
+          'name',
+          'poster',
+          'categoryId',
+          'progress',
+          'duration',
+          'resumeUrl',
+          'resumeTitle',
+          'srcType',
+          'srcId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'itemId',
+          'view',
+          'name',
+          'poster',
+          'categoryId',
+          'progress',
+          'duration',
+          'resumeUrl',
+          'resumeTitle',
+          'srcType',
+          'srcId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
+        && data.view is string && data.view in ['filmes', 'series', 'canais']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.poster is string && data.poster.size() <= 600
+        && data.categoryId is string && data.categoryId.size() <= 128
+        && data.progress is number && data.progress >= 0
+        && data.duration is number && data.duration >= 0
+        && data.resumeUrl is string && data.resumeUrl.size() <= 1000
+        && data.resumeTitle is string && data.resumeTitle.size() <= 220
+        && data.srcType is string && data.srcType in ['movie', 'series', 'tv']
+        && data.srcId is string && data.srcId.size() >= 1 && data.srcId.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFavoriteItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'itemId', 'view', 'name', 'poster', 'categoryId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'itemId', 'view', 'name', 'poster', 'categoryId', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
+        && data.view is string && data.view in ['filmes', 'series', 'canais']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.poster is string && data.poster.size() <= 600
+        && data.categoryId is string && data.categoryId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBlockedItem(data, userId) {
+      return data.keys().hasAll(['ownerId', 'blockKey', 'itemId', 'view', 'itemName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'blockKey', 'itemId', 'view', 'itemName', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.blockKey is string && data.blockKey.size() >= 1 && data.blockKey.size() <= 160
+        && data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128
+        && data.view is string && data.view in ['filmes', 'series', 'canais']
+        && data.itemName is string && data.itemName.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategoryPref(data, userId) {
+      return data.keys().hasAll(['ownerId', 'prefKey', 'blocked', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'prefKey', 'blocked', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.prefKey is string && data.prefKey.size() >= 1 && data.prefKey.size() <= 160
+        && data.blocked is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecentChannel(data, userId) {
+      return data.keys().hasAll(['ownerId', 'channelId', 'name', 'watchedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'channelId', 'name', 'watchedAtMs', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.watchedAtMs is number && data.watchedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- Collections ----
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'providerId', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['parentalPassword', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['autoOpenLastChannel', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['lastLiveChannelId', 'lastLiveChannelName', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      match /progress/{progressId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(progressId) && isParentUserOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(progressId)
+          && isValidWatchProgress(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isParentUserOwner(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(progressId)
+          && isValidWatchProgress(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().itemId == existing().itemId
+          && incoming().view == existing().view
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'poster',
+            'categoryId',
+            'progress',
+            'duration',
+            'resumeUrl',
+            'resumeTitle',
+            'srcType',
+            'srcId',
+            'updatedAt'
+          ])
+          && isParentUserOwner(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(progressId) && isParentUserOwner(userId);
+      }
+
+      match /favorites/{favId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(favId) && isParentUserOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(favId)
+          && isValidFavoriteItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isParentUserOwner(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(favId)
+          && isValidFavoriteItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().itemId == existing().itemId
+          && incoming().view == existing().view
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'poster', 'categoryId', 'updatedAt'])
+          && isParentUserOwner(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(favId) && isParentUserOwner(userId);
+      }
+
+      match /blockedItems/{blockDocId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(blockDocId) && isParentUserOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(blockDocId)
+          && isValidBlockedItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isParentUserOwner(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(blockDocId)
+          && isValidBlockedItem(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().blockKey == existing().blockKey
+          && incoming().itemId == existing().itemId
+          && incoming().view == existing().view
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['itemName', 'updatedAt'])
+          && isParentUserOwner(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(blockDocId) && isParentUserOwner(userId);
+      }
+
+      match /categoryPrefs/{prefDocId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(prefDocId) && isParentUserOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(prefDocId)
+          && isValidCategoryPref(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isParentUserOwner(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(prefDocId)
+          && isValidCategoryPref(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().prefKey == existing().prefKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['blocked', 'updatedAt'])
+          && isParentUserOwner(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(prefDocId) && isParentUserOwner(userId);
+      }
+
+      match /recentChannels/{channelDocId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(channelDocId) && isParentUserOwner(userId);
+        allow list: if isOwner(userId) && isValidId(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(channelDocId)
+          && isValidRecentChannel(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isParentUserOwner(userId);
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(channelDocId)
+          && isValidRecentChannel(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().channelId == existing().channelId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'watchedAtMs', 'updatedAt'])
+          && isParentUserOwner(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(channelDocId) && isParentUserOwner(userId);
+      }
+    }
+  }
+}

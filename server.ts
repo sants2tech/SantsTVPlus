@@ -1,0 +1,227 @@
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { extractCleanEmbedHlsUrl } from './src/utils/embedtv';
+import { rewriteM3U8Playlist } from './src/utils/streamProxy';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const EMBEDTV_UPSTREAMS: Record<string, { url: string; ttlMs: number }> = {
+  channels: { url: 'https://embedtv.cc/api/channels', ttlMs: 120_000 },
+  events: { url: 'https://embedtv.cc/api/events', ttlMs: 60_000 },
+  epg_all: { url: 'https://embedtv.cc/api/epg_all', ttlMs: 600_000 },
+};
+
+const upstreamCache = new Map<string, { data: unknown; fetchedAt: number }>();
+const upstreamFailures = new Map<string, { error: string; failedAt: number }>();
+
+async function fetchUpstreamJson(key: string): Promise<unknown> {
+  const cfg = EMBEDTV_UPSTREAMS[key];
+  if (!cfg) {
+    throw new Error(`Endpoint desconhecido: ${key}`);
+  }
+
+  const cached = upstreamCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < cfg.ttlMs) {
+    return cached.data;
+  }
+
+  const failed = upstreamFailures.get(key);
+  if (failed && Date.now() - failed.failedAt < 60_000) {
+    throw new Error(failed.error);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3_500);
+  try {
+    const res = await fetch(cfg.url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'application/json, text/plain, */*',
+        Referer: 'https://embedtv.cc/',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    const data = JSON.parse(text);
+    upstreamCache.set(key, { data, fetchedAt: Date.now() });
+    upstreamFailures.delete(key);
+    return data;
+  } catch (err) {
+    if (cached) {
+      return cached.data;
+    }
+    const msg = err instanceof Error ? err.message : 'Falha upstream';
+    upstreamFailures.set(key, { error: msg, failedAt: Date.now() });
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function startServer() {
+  const app = express();
+  const port = Number(process.env.PORT) || 3000;
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndex = path.join(distDir, 'index.html');
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' && fs.existsSync(distIndex));
+
+  // Proxy http -> https (dev local; na Vercel é api/proxy.ts). O servidor
+  // resolve o DNS e reescreve os segmentos da playlist para o próprio proxy.
+  app.get('/api/proxy', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const rawUrl = String(req.query.url || '').trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'URL inválida.' });
+      return;
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/i.test(parsed.hostname)
+    ) {
+      res.status(400).json({ error: 'URL não permitida.' });
+      return;
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const upstream = await fetch(rawUrl, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: '*/*',
+        },
+      });
+      if (!upstream.ok) {
+        res.status(502).json({ error: `Fonte respondeu HTTP ${upstream.status}.` });
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || '';
+      const isPlaylist =
+        /\.m3u8(\?|$)/i.test(rawUrl) ||
+        /mpegurl|application\/x-mpegurl|application\/vnd\.apple\.mpegurl/i.test(contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      if (isPlaylist) {
+        const text = await upstream.text();
+        const origin = `${req.protocol}://${req.get('host')}`;
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.status(200).send(rewriteM3U8Playlist(text, rawUrl, origin));
+        return;
+      }
+      if (contentType) res.setHeader('Content-Type', contentType);
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.status(200).send(buf);
+    } catch {
+      res.status(502).json({ error: 'A fonte não respondeu através do proxy.' });
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+
+  app.options('/api/embedtv/:resource', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept');
+    res.status(204).end();
+  });
+
+  app.get('/api/embedtv/resolve', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const rawUrl = String(req.query.url || '').trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ hlsUrl: null, error: 'URL inválida.' });
+      return;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      (host !== 'embedtv.cc' && !host.endsWith('.embedtv.cc'))
+    ) {
+      res.status(400).json({ hlsUrl: null, error: 'Domínio não permitido.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+          Referer: 'https://embedtv.cc/',
+        },
+      });
+      if (!upstream.ok) {
+        res.status(200).json({ hlsUrl: null });
+        return;
+      }
+      const html = await upstream.text();
+      const hlsUrl = extractCleanEmbedHlsUrl(html);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ hlsUrl: hlsUrl || null });
+    } catch {
+      res.status(200).json({ hlsUrl: null });
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+
+  app.get('/api/embedtv/:resource', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const resource = String(req.params.resource || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(EMBEDTV_UPSTREAMS, resource)) {
+      res.status(404).json({ error: 'Recurso não encontrado.' });
+      return;
+    }
+    try {
+      const data = await fetchUpstreamJson(resource);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Falha ao consultar canais ao vivo';
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({ __upstreamUnavailable: true, error: msg });
+    }
+  });
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', (_req, res) => {
+      res.sendFile(distIndex);
+    });
+  }
+
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`SantsTV server running on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start SantsTV server:', err);
+  process.exit(1);
+});

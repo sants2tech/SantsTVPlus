@@ -1,0 +1,369 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account, playback preferences, and parental PIN configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this profile.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User account email address.",
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name.",
+          "maxLength": 120
+        },
+        "providerId": {
+          "type": "string",
+          "description": "Primary authentication provider identifier.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "parentalPassword": {
+          "type": "string",
+          "description": "Numeric parental control PIN.",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[0-9]{4,12}$"
+        },
+        "autoOpenLastChannel": {
+          "type": "boolean",
+          "description": "Whether to open the last watched live channel on app start."
+        },
+        "lastLiveChannelId": {
+          "type": "string",
+          "description": "Last watched live channel identifier.",
+          "maxLength": 128
+        },
+        "lastLiveChannelName": {
+          "type": "string",
+          "description": "Last watched live channel display name.",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "email",
+        "displayName",
+        "providerId",
+        "parentalPassword",
+        "autoOpenLastChannel",
+        "lastLiveChannelId",
+        "lastLiveChannelName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchProgress": {
+      "title": "WatchProgress",
+      "description": "Per-user saved watch progress for movies and series episodes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "view": {
+          "type": "string",
+          "enum": ["filmes", "series", "canais"],
+          "maxLength": 16
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "poster": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "categoryId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "progress": {
+          "type": "number"
+        },
+        "duration": {
+          "type": "number"
+        },
+        "resumeUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "resumeTitle": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "srcType": {
+          "type": "string",
+          "enum": ["movie", "series", "tv"],
+          "maxLength": 16
+        },
+        "srcId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "itemId",
+        "view",
+        "name",
+        "poster",
+        "categoryId",
+        "progress",
+        "duration",
+        "resumeUrl",
+        "resumeTitle",
+        "srcType",
+        "srcId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoriteItem": {
+      "title": "FavoriteItem",
+      "description": "Per-user saved title or channel in Minha Lista.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "view": {
+          "type": "string",
+          "enum": ["filmes", "series", "canais"],
+          "maxLength": 16
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "poster": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "categoryId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "itemId",
+        "view",
+        "name",
+        "poster",
+        "categoryId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BlockedItem": {
+      "title": "BlockedItem",
+      "description": "Per-user blocked movie, series, or live channel entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "blockKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "view": {
+          "type": "string",
+          "enum": ["filmes", "series", "canais"],
+          "maxLength": 16
+        },
+        "itemName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "blockKey",
+        "itemId",
+        "view",
+        "itemName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CategoryPref": {
+      "title": "CategoryPref",
+      "description": "Per-user parental lock override for a catalog category.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "prefKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "blocked": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "prefKey",
+        "blocked",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecentChannel": {
+      "title": "RecentChannel",
+      "description": "Per-user recently tuned live TV channel.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "watchedAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "channelId",
+        "name",
+        "watchedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account, playback preferences, and parental PIN settings."
+    },
+    "/users/{userId}/progress/{progressId}": {
+      "schema": { "$ref": "#/entities/WatchProgress" },
+      "description": "User watch progress for movies and series."
+    },
+    "/users/{userId}/favorites/{favId}": {
+      "schema": { "$ref": "#/entities/FavoriteItem" },
+      "description": "User favorite channels, movies, and series."
+    },
+    "/users/{userId}/blockedItems/{blockDocId}": {
+      "schema": { "$ref": "#/entities/BlockedItem" },
+      "description": "User individually blocked items."
+    },
+    "/users/{userId}/categoryPrefs/{prefDocId}": {
+      "schema": { "$ref": "#/entities/CategoryPref" },
+      "description": "User parental category block overrides."
+    },
+    "/users/{userId}/recentChannels/{channelDocId}": {
+      "schema": { "$ref": "#/entities/RecentChannel" },
+      "description": "User recently watched live TV channels."
+    }
+  }
+}

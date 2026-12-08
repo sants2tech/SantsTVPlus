@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --sants-bg: #080B16;
+  --sants-sidebar: #0A0F1F;
+  --sants-surface: #11182A;
+  --sants-surface-elevated: #17213B;
+  --sants-border: rgba(255, 255, 255, 0.08);
+  --sants-blue: #286BFF;
+  --sants-blue-hover: #3B7BFF;
+  --sants-turquoise: #16D9C0;
+  --sants-violet: #8B5CFF;
+  --sants-text: #F4F7FF;
+  --sants-muted: #8E9BB8;
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-body: 'DM Sans', system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--sants-bg);
+    color: var(--sants-text);
+    font-family: var(--font-body);
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  button,
+  a,
+  input,
+  select,
+  [role='button'],
+  [role='tab'] {
+    touch-action: manipulation;
+    scroll-margin-top: 64px;
+    scroll-margin-bottom: 64px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom Dark Neon Scrollbar for internal content containers */
+.sants-scroll::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+.sants-scroll::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.02);
+}
+.sants-scroll::-webkit-scrollbar-thumb {
+  background: rgba(142, 155, 184, 0.25);
+  border-radius: 9999px;
+}
+.sants-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--sants-blue);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* High-contrast directional focus ring for Smart TV D-Pad & keyboard */
+:focus-visible {
+  outline: 2px solid #16D9C0 !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px rgba(40, 107, 255, 0.55), 0 8px 24px rgba(8, 11, 22, 0.75) !important;
+}
+
+/* Touch device quick card actions */
+@media (hover: none), (pointer: coarse) {
+  .touch-card-actions {
+    opacity: 0.94 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

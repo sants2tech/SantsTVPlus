@@ -1,0 +1,216 @@
+// ---------------------------------------------------------------------------
+// SantsTV+ — tipos partilhados
+// RECONSTRUÍDO (2026-12-08): este ficheiro veio com 0 bytes no export do
+// AI Studio (v1 e v2). Todos os tipos abaixo foram inferidos dos usos
+// concretos no código intacto (utils, services e componentes). Campos
+// marcados como opcionais são os que só aparecem em alguns usos.
+// ---------------------------------------------------------------------------
+
+/** Vista de catálogo: canais ao vivo, filmes ou séries. */
+export type MediaKind = 'canais' | 'filmes' | 'series';
+
+/** Vista de navegação do shell (ver HeaderNav). */
+export type NavView =
+  | 'inicio'
+  | 'canais'
+  | 'filmes'
+  | 'series'
+  | 'esportes'
+  | 'favoritos'
+  | 'historico'
+  | 'search'
+  | 'addons'
+  | 'perfil'
+  | 'configuracoes';
+
+/** Uma fonte de reprodução (URL direta ou página de embed). */
+export interface StreamSource {
+  url: string;
+  label?: string;
+  /** 'video' = URL reproduzível diretamente (m3u8/mp4/...); 'embed' = página a resolver. */
+  kind?: 'video' | 'embed';
+  /** Cabeçalho Referer exigido por algumas fontes protegidas. */
+  referer?: string;
+  /** Idioma da fonte Saimo ('dub' | 'leg'). */
+  language?: string;
+  /** Qualidade declarada na lista Saimo ('FHD' | 'HD' | ...). */
+  quality?: string;
+  /** User-Agent declarado na lista Saimo. */
+  userAgent?: string;
+  /** ClearKey DASH (KID:CHAVE hex) declarado na lista Saimo. */
+  clearKey?: string;
+}
+
+/** Um episódio de série resolvido a partir de um shard Saimo. */
+export interface SaimoEpisode {
+  season: string;
+  episode: string;
+  sources?: StreamSource[];
+}
+
+/** Item de catálogo: canal, filme, série ou evento ao vivo. */
+export interface MediaItem {
+  id?: string | number;
+  stream_id?: string | number;
+  series_id?: string | number;
+  name?: string;
+  title?: string;
+  stream_icon?: string;
+  cover?: string;
+  movie_image?: string;
+  category_id?: string | number;
+  category_ids?: string[];
+  category_name?: string;
+  /** 'live' para canais/eventos. VOD normalmente não define este campo. */
+  stream_type?: string;
+  stream_url?: string;
+  embed_players?: string[];
+  preview_image?: string;
+  channel_number?: number;
+  rating?: string | number;
+  year?: string | number;
+  releasedate?: string;
+  releaseDate?: string;
+  genre?: string;
+  genres?: string[];
+  plot?: string;
+  description?: string;
+  overview?: string;
+  event_meta?: {
+    league?: string;
+    leagueImage?: string;
+    homeName?: string;
+    awayName?: string;
+    homeImage?: string;
+    awayImage?: string;
+    timeStart?: string;
+    timeEnd?: string;
+  };
+  /** Fontes Saimo (canais e VOD), já ordenadas: https sem referer primeiro. */
+  saimo_sources?: StreamSource[];
+  /** Parte da série Saimo (0 = parte única / primeira). */
+  saimo_part?: number;
+  /** Slug usado para casar o canal com o guia EPG. */
+  epg_slug?: string;
+  addon_id?: string;
+  addon_name?: string;
+  container_extension?: string;
+  /** Vista a que o item pertence quando vem de histórico/favoritos. */
+  _view?: MediaKind;
+  /** Progresso de reprodução guardado (0..1) e duração em segundos. */
+  _progress?: number;
+  _duration?: number;
+  _resumeUrl?: string;
+  _resumeTitle?: string;
+  _srcType?: 'movie' | 'series' | 'tv';
+  _srcId?: string;
+  /** Episódios carregados a pedido (séries Saimo). */
+  episodes?: Record<string, SaimoEpisode[]>;
+}
+
+export interface Category {
+  category_id: string | number;
+  category_name: string;
+  parent_id?: number;
+}
+
+export interface CatalogSection {
+  categories: Category[];
+  items: MediaItem[];
+  loaded: boolean;
+  error: string | null;
+}
+
+/** Catálogos por vista. 'kids' existe como chave mas não é um MediaKind. */
+export interface CatalogMap {
+  canais: CatalogSection;
+  filmes: CatalogSection;
+  series: CatalogSection;
+  kids: CatalogSection;
+}
+
+export interface EPGProgram {
+  start: string | number;
+  stop: string | number;
+  title: string;
+  desc?: string;
+  isTimestamp?: boolean;
+}
+
+export interface EPGResult {
+  source: string;
+  programs: EPGProgram[];
+  channelId?: string;
+  channelName?: string;
+}
+
+export interface ChannelDBRecord {
+  id: string;
+  name: string;
+  epg_id?: string;
+  xmltv_id?: string;
+  epg_ids?: string[];
+  epg_source_ids?: string[];
+  aliases?: string[];
+}
+
+export interface RecentChannel {
+  id: string;
+  name: string;
+  at: number;
+}
+
+export interface ListSourcesConfig {
+  channelsUrl: string;
+  vodUrl: string;
+}
+
+export interface StremioCatalogDescriptor {
+  type: string;
+  id: string;
+  name?: string;
+  extra?: unknown;
+}
+
+export interface StremioAddonConfig {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  logo: string;
+  manifestUrl: string;
+  baseUrl: string;
+  types: string[];
+  resources: string[];
+  catalogs: StremioCatalogDescriptor[];
+  enabled: boolean;
+  addedAt: number;
+}
+
+export interface KodiRepoAddonEntry {
+  id: string;
+  name: string;
+  version: string;
+  providerName: string;
+  summary: string;
+  description: string;
+  iconUrl?: string;
+  extensionPoints: string[];
+}
+
+export interface KodiAddonConfig {
+  id: string;
+  name: string;
+  version: string;
+  providerName: string;
+  summary?: string;
+  description?: string;
+  sourceKind: 'zip' | 'url' | 'xml' | 'm3u';
+  sourceUrl?: string;
+  embeddedPlaylist?: string;
+  playlistUrl?: string;
+  extensionPoints: string[];
+  channelsCount?: number;
+  enabled: boolean;
+  addedAt: number;
+}

@@ -1,0 +1,8 @@
+{
+  "name": "KamuflaTV+",
+  "description": "Plataforma de TV ao vivo, filmes, séries e guia EPG com interface inspirada na Claro TV+.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

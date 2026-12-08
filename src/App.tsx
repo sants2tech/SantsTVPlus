@@ -1,0 +1,935 @@
+// ---------------------------------------------------------------------------
+// SantsTV+ — shell principal
+// RECONSTRUÍDO (2026-12-08): este ficheiro veio com 0 bytes no export do
+// AI Studio. Foi reconstruído a partir das props exatas dos componentes
+// intactos (HeaderNav, HeroCarousel, ContentRail, MediaGrid, SearchView,
+// SportsView, HistoryView, ProfileView, SettingsView, AddonsView,
+// AuthGate, AuthBridgeView) e dos serviços intactos (firestoreUser,
+// storage, addonManager, catalog, epg, iptvFallback).
+// Dados: só catálogo real (Saimo + EmbedTV + addons do utilizador); zero
+// addons pré-instalados; nada de títulos/posters fictícios do PDF de design.
+// ---------------------------------------------------------------------------
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, updateProfile, type User } from 'firebase/auth';
+import { auth } from './firebase';
+import type {
+  CatalogMap,
+  Category,
+  EPGProgram,
+  EPGResult,
+  KodiAddonConfig,
+  ListSourcesConfig,
+  MediaItem,
+  MediaKind,
+  NavView,
+  RecentChannel,
+  SaimoEpisode,
+  StremioAddonConfig,
+  StreamSource,
+} from './types/media';
+import { HeaderNav, MobileBottomNav } from './components/HeaderNav';
+import { HeroCarousel } from './components/HeroCarousel';
+import { ContentRail } from './components/ContentRail';
+import { MediaGrid } from './components/MediaGrid';
+import { SearchView } from './components/SearchView';
+import { SportsView } from './components/SportsView';
+import { HistoryView } from './components/HistoryView';
+import { ProfileView } from './components/ProfileView';
+import { SettingsView } from './components/SettingsView';
+import { AddonsView } from './components/AddonsView';
+import { AuthGate } from './components/AuthGate';
+import { AuthBridgeView } from './components/AuthBridgeView';
+import { PlayerModal } from './components/PlayerModal';
+import { DetailModal } from './components/DetailModal';
+import { LiveTVGuide } from './components/LiveTVGuide';
+import { MiniLivePlayer } from './components/MiniLivePlayer';
+import { useTVKeyboardNavigation } from './hooks/useTVKeyboardNavigation';
+import {
+  deleteWatchProgress,
+  ensureUserProfile,
+  setBlockedItemInFirestore,
+  setCategoryPrefInFirestore,
+  setFavoriteInFirestore,
+  subscribeUserData,
+  updateAutoOpenLastChannelInFirestore,
+  updateLastLiveChannelInFirestore,
+  updateParentalPinInFirestore,
+  upsertRecentChannelInFirestore,
+  upsertWatchProgress,
+  type UserSyncedProfile,
+} from './services/firestoreUser';
+import {
+  STORAGE_KEYS,
+  loadFavorites,
+  loadHistory,
+  loadListSources,
+  loadRecentLiveChannels,
+  loadStremioAddons,
+  loadKodiAddons,
+  saveKodiAddons,
+  saveListSources,
+  saveStremioAddons,
+  scopedKey,
+  store,
+} from './services/storage';
+import {
+  fetchJson,
+  fetchSaimoSeriesEpisodesFor,
+  loadSaimoCatalogs,
+  resolveItemSources,
+  resolveStremioSources,
+} from './services/streamingApi';
+import { parseM3UPlaylist } from './utils/addonManager';
+import {
+  dailyHighlights,
+  itemBlockKey,
+  itemId,
+  itemName,
+  relatedMediaItems,
+  visibleItems,
+} from './utils/catalog';
+import { normalizeChannelName } from './utils/epg';
+import { resolveInitialBridgeQuery } from './utils/authBridge';
+
+const EMPTY_CATALOGS: CatalogMap = {
+  canais: { categories: [], items: [], loaded: false, error: null },
+  filmes: { categories: [], items: [], loaded: false, error: null },
+  series: { categories: [], items: [], loaded: false, error: null },
+  kids: { categories: [], items: [], loaded: false, error: null },
+};
+
+interface PlayingState {
+  item: MediaItem;
+  view: MediaKind;
+  sources: StreamSource[];
+  episodeSources?: StreamSource[];
+}
+
+interface DetailState {
+  item: MediaItem;
+  view: MediaKind;
+}
+
+export default function App(): React.ReactElement {
+  useTVKeyboardNavigation();
+
+  const [view, setView] = useState<NavView>('inicio');
+  const [settingsFocus, setSettingsFocus] = useState<'general' | 'parental' | undefined>(undefined);
+  const [catalogs, setCatalogs] = useState<CatalogMap>(EMPTY_CATALOGS);
+  const [epgMap, setEpgMap] = useState<Record<string, EPGProgram[]>>({});
+  const [events, setEvents] = useState<MediaItem[]>([]);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [loadingCatalogs, setLoadingCatalogs] = useState(true);
+
+  const [user, setUser] = useState<User | null>(null);
+  const [pendingUser, setPendingUser] = useState<User | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [localMode, setLocalMode] = useState(false);
+  const [bridgeQuery] = useState(() => resolveInitialBridgeQuery(window.location.search));
+
+  const [listSources, setListSources] = useState<ListSourcesConfig>(() => loadListSources(null));
+  const [stremioAddons, setStremioAddons] = useState<StremioAddonConfig[]>(() => loadStremioAddons(null));
+  const [kodiAddons, setKodiAddons] = useState<KodiAddonConfig[]>(() => loadKodiAddons(null));
+
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavorites(null).ids);
+  const [favoriteItems, setFavoriteItems] = useState<MediaItem[]>(() => loadFavorites(null).items);
+  const [historyItems, setHistoryItems] = useState<MediaItem[]>(() => loadHistory(null));
+  const [recentChannels, setRecentChannels] = useState<RecentChannel[]>(() => loadRecentLiveChannels(null));
+  const [blockedItems, setBlockedItems] = useState<Set<string>>(new Set());
+  const [categoryPrefs, setCategoryPrefs] = useState<Record<string, boolean>>({});
+  const [parentalPassword, setParentalPassword] = useState('0000');
+  const [autoOpenLastChannel, setAutoOpenLastChannel] = useState(false);
+  const [lastLiveChannel, setLastLiveChannel] = useState<{ id: string; name: string } | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<PlayingState | null>(null);
+  const [detail, setDetail] = useState<DetailState | null>(null);
+  const [detailEpisodes, setDetailEpisodes] = useState<Record<string, SaimoEpisode[]> | null>(null);
+  const [guideChannel, setGuideChannel] = useState<MediaItem | null>(null);
+  const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
+
+  const uidRef = useRef<string | null>(null);
+  const historyItemsRef = useRef<MediaItem[]>(loadHistory(null));
+  const recentChannelsRef = useRef<RecentChannel[]>(loadRecentLiveChannels(null));
+  const catalogsRef = useRef(catalogs);
+  catalogsRef.current = catalogs;
+  const autoOpenedRef = useRef(false);
+  const progressFlushRef = useRef<number | null>(null);
+
+  const userLabel = user?.displayName || user?.email || 'Visitante';
+  const userEmail = user?.email || '';
+  const userProvider = user?.providerData?.[0]?.providerId || (localMode ? 'local' : 'email');
+
+  // --- Auth: sessão Firebase + sincronização Firestore -----------------------
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      uidRef.current = nextUser?.uid || null;
+      setPendingUser(nextUser && !nextUser.emailVerified ? nextUser : null);
+      if (nextUser) {
+        setListSources(loadListSources(nextUser.uid));
+        setStremioAddons(loadStremioAddons(nextUser.uid));
+        setKodiAddons(loadKodiAddons(nextUser.uid));
+        const fav = loadFavorites(nextUser.uid);
+        setFavoriteIds(fav.ids);
+        setFavoriteItems(fav.items);
+        setHistoryItems(loadHistory(nextUser.uid));
+        setRecentChannels(loadRecentLiveChannels(nextUser.uid));
+        void ensureUserProfile(nextUser).catch(() => undefined);
+        const unsubData = subscribeUserData(nextUser.uid, {
+          onProfile: (profile: UserSyncedProfile) => {
+            setParentalPassword(profile.parentalPassword || '0000');
+            setAutoOpenLastChannel(profile.autoOpenLastChannel);
+            setLastLiveChannel(profile.lastLiveChannel);
+          },
+          onHistory: (items) => {
+            historyItemsRef.current = items;
+            setHistoryItems(items);
+          },
+          onFavorites: (ids, items) => {
+            setFavoriteIds(ids);
+            setFavoriteItems(items);
+          },
+          onBlockedItems: (keys) => setBlockedItems(keys),
+          onCategoryPrefs: (prefs) => setCategoryPrefs(prefs),
+          onRecentChannels: (channels) => {
+            recentChannelsRef.current = channels;
+            setRecentChannels(channels);
+          },
+          onError: () => undefined,
+        });
+        return () => unsubData();
+      }
+      return undefined;
+    });
+    return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // --- Catálogos -------------------------------------------------------------
+  const reloadCatalogs = useCallback(async () => {
+    setLoadingCatalogs(true);
+    try {
+      const loaded = await loadSaimoCatalogs(listSources);
+      let merged = loaded.catalogs;
+      // Addons do utilizador: catálogos Stremio + playlists Kodi (M3U).
+      const addonMovies: MediaItem[] = [];
+      const addonSeries: MediaItem[] = [];
+      const addonChannels: MediaItem[] = [];
+      for (const addon of stremioAddons.filter((a) => a.enabled)) {
+        for (const cat of addon.catalogs) {
+          if (cat.type !== 'movie' && cat.type !== 'series') continue;
+          try {
+            const data = (await fetchJson(`${addon.baseUrl}/catalog/${cat.type}/${cat.id}.json`, 8000)) as {
+              metas?: Array<Record<string, unknown>>;
+            };
+            for (const meta of data.metas || []) {
+              const id = String(meta.id || '');
+              const name = String(meta.name || '');
+              if (!id || !name) continue;
+              const item: MediaItem = {
+                id: `stremio:${addon.id}:${id}`,
+                stream_id: `stremio:${addon.id}:${id}`,
+                name,
+                cover: typeof meta.poster === 'string' ? meta.poster : '',
+                stream_icon: typeof meta.poster === 'string' ? meta.poster : '',
+                year: typeof meta.year === 'number' ? String(meta.year) : undefined,
+                genre: Array.isArray(meta.genres) ? (meta.genres as string[]).join(', ') : undefined,
+                description: typeof meta.description === 'string' ? meta.description : undefined,
+                addon_id: addon.id,
+                addon_name: addon.name,
+                _view: cat.type === 'movie' ? 'filmes' : 'series',
+                _srcType: cat.type === 'movie' ? 'movie' : 'series',
+                _srcId: id,
+              };
+              if (cat.type === 'movie') addonMovies.push(item);
+              else addonSeries.push(item);
+            }
+          } catch {
+            // Catálogo do addon sem resposta: ignora sem quebrar o resto.
+          }
+        }
+      }
+      for (const addon of kodiAddons.filter((a) => a.enabled && a.embeddedPlaylist)) {
+        try {
+          const parsed = parseM3UPlaylist(addon.embeddedPlaylist || '', addon.name, addon.id);
+          addonChannels.push(...parsed.channels);
+          addonMovies.push(...parsed.movies);
+        } catch {
+          // Playlist inválida: ignora.
+        }
+      }
+      if (addonMovies.length || addonSeries.length || addonChannels.length) {
+        merged = {
+          ...merged,
+          canais: { ...merged.canais, items: [...merged.canais.items, ...addonChannels] },
+          filmes: { ...merged.filmes, items: [...merged.filmes.items, ...addonMovies] },
+          series: { ...merged.series, items: [...merged.series.items, ...addonSeries] },
+        };
+      }
+      setCatalogs(merged);
+      setEpgMap(loaded.epgMap);
+      setEvents(loaded.events);
+      setCatalogError(loaded.errors.length ? loaded.errors[0] : null);
+    } catch (err) {
+      setCatalogError(err instanceof Error ? err.message : 'Falha ao carregar o catálogo.');
+    } finally {
+      setLoadingCatalogs(false);
+    }
+  }, [listSources, stremioAddons, kodiAddons]);
+
+  useEffect(() => {
+    void reloadCatalogs();
+  }, [reloadCatalogs]);
+
+  // Retoma automática do último canal (watchdog armado no PlayerModal).
+  useEffect(() => {
+    if (autoOpenedRef.current || loadingCatalogs || !autoOpenLastChannel || !lastLiveChannel) return;
+    const channel = catalogs.canais.items.find((c) => itemId(c) === lastLiveChannel.id);
+    if (!channel) return;
+    autoOpenedRef.current = true;
+    void playItem(channel, 'canais');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadingCatalogs, autoOpenLastChannel, lastLiveChannel, catalogs.canais.items]);
+
+  // --- EPG por canal (para os rails) ----------------------------------------
+  const epgByChannelId = useMemo(() => {
+    const out: Record<string, EPGResult | null> = {};
+    for (const ch of catalogs.canais.items) {
+      const id = itemId(ch);
+      const programs = epgMap[`id:${id}`] || epgMap[normalizeChannelName(ch.name)] || [];
+      if (id) out[id] = { source: 'saimo', programs };
+    }
+    return out;
+  }, [catalogs.canais.items, epgMap]);
+
+  const allChannels = catalogs.canais.items;
+  const visibleChannels = useMemo(
+    () => visibleItems(allChannels, 'canais', catalogs, categoryPrefs, blockedItems),
+    [allChannels, catalogs, categoryPrefs, blockedItems]
+  );
+  const visibleMovies = useMemo(
+    () => visibleItems(catalogs.filmes.items, 'filmes', catalogs, categoryPrefs, blockedItems),
+    [catalogs, categoryPrefs, blockedItems]
+  );
+  const visibleSeries = useMemo(
+    () => visibleItems(catalogs.series.items, 'series', catalogs, categoryPrefs, blockedItems),
+    [catalogs, categoryPrefs, blockedItems]
+  );
+
+  const highlights = useMemo(
+    () => dailyHighlights(visibleMovies, visibleSeries),
+    [visibleMovies, visibleSeries]
+  );
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const pool = [...visibleChannels, ...visibleMovies, ...visibleSeries];
+    return pool.filter((i) => itemName(i).toLowerCase().includes(q)).slice(0, 60);
+  }, [searchQuery, visibleChannels, visibleMovies, visibleSeries]);
+
+  // --- Reprodução ------------------------------------------------------------
+  const recordHistory = useCallback(
+    (item: MediaItem, view: MediaKind, progress = 0, duration = 0) => {
+      const id = itemId(item);
+      const next: MediaItem = {
+        ...item,
+        _view: view,
+        _progress: progress,
+        _duration: duration,
+        _resumeUrl: item.stream_url || (item.saimo_sources?.[0]?.url ?? ''),
+        _resumeTitle: itemName(item),
+        _srcType: view === 'canais' ? 'tv' : view === 'series' ? 'series' : 'movie',
+        _srcId: id,
+      };
+      const rest = historyItemsRef.current.filter((h) => itemId(h) !== id || h._view !== view);
+      const list = [next, ...rest].slice(0, 40);
+      historyItemsRef.current = list;
+      store.set(scopedKey(uidRef.current, STORAGE_KEYS.HISTORY), list);
+      setHistoryItems(list);
+      const uid = uidRef.current;
+      if (uid) {
+        void upsertWatchProgress({
+          uid,
+          item,
+          view,
+          progress,
+          duration,
+          resumeUrl: next._resumeUrl || '',
+          resumeTitle: next._resumeTitle || '',
+          srcType: next._srcType,
+          srcId: id,
+        }).catch(() => undefined);
+      }
+    },
+    []
+  );
+
+  const playItem = useCallback(
+    async (item: MediaItem, view: MediaKind, episode?: SaimoEpisode) => {
+      let sources: StreamSource[] = [];
+      let episodeSources: StreamSource[] | undefined;
+      if (episode?.sources?.length) {
+        episodeSources = episode.sources.map((s) => ({ ...s, url: s.url }));
+        sources = episodeSources;
+      } else if (item.addon_id) {
+        // Stream Stremio: /stream/{type}/{id}.json do addon.
+        const addon = stremioAddons.find((a) => a.id === item.addon_id && a.enabled);
+        if (addon) {
+          try {
+            const type = item._srcType === 'series' ? 'series' : 'movie';
+            const data = (await fetchJson(
+              `${addon.baseUrl}/stream/${type}/${item._srcId || itemId(item)}.json`,
+              10000
+            )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean } }> };
+            sources = resolveStremioSources(data.streams || []);
+          } catch {
+            sources = [];
+          }
+        }
+      } else {
+        sources = resolveItemSources(item);
+      }
+      setDetail(null);
+      setGuideChannel(view === 'canais' ? item : guideChannel);
+      setActiveChannelId(view === 'canais' ? itemId(item) : activeChannelId);
+      setPlaying({ item, view, sources, episodeSources });
+      recordHistory(item, view, 0, 0);
+      if (view === 'canais') {
+        const entry: RecentChannel = { id: itemId(item), name: itemName(item), at: Date.now() };
+        const recentList = [entry, ...recentChannelsRef.current.filter((r) => r.id !== entry.id)].slice(0, 20);
+        recentChannelsRef.current = recentList;
+        store.set(scopedKey(uidRef.current, STORAGE_KEYS.RECENT_LIVE_CHANNELS), recentList);
+        setRecentChannels(recentList);
+        const uid = uidRef.current;
+        if (uid) {
+          void upsertRecentChannelInFirestore(uid, entry).catch(() => undefined);
+          void updateLastLiveChannelInFirestore(uid, entry.id, entry.name).catch(() => undefined);
+        }
+        setLastLiveChannel({ id: entry.id, name: entry.name });
+      }
+    },
+    [stremioAddons, guideChannel, activeChannelId, recordHistory]
+  );
+
+  const playLastChannel = useCallback(() => {
+    if (!lastLiveChannel) return;
+    const channel = allChannels.find((c) => itemId(c) === lastLiveChannel.id);
+    if (channel) void playItem(channel, 'canais');
+  }, [lastLiveChannel, allChannels, playItem]);
+
+  const handlePlayerProgress = useCallback(
+    (seconds: number, duration: number) => {
+      if (!playing) return;
+      if (progressFlushRef.current !== null) return;
+      progressFlushRef.current = window.setTimeout(() => {
+        progressFlushRef.current = null;
+        if (!playing) return;
+        recordHistory(playing.item, playing.view, duration ? seconds / duration : 0, duration);
+      }, 10000);
+    },
+    [playing, recordHistory]
+  );
+
+  // --- Favoritos / bloqueios / preferências ----------------------------------
+  const toggleFavorite = useCallback(
+    (item: MediaItem, view: MediaKind) => {
+      const id = itemId(item);
+      const isFav = favoriteIds.includes(id);
+      const nextIds = isFav ? favoriteIds.filter((f) => f !== id) : [...favoriteIds, id];
+      const nextItems = isFav
+        ? favoriteItems.filter((f) => itemId(f) !== id)
+        : [...favoriteItems, { ...item, _view: view }];
+      setFavoriteIds(nextIds);
+      setFavoriteItems(nextItems);
+      const uid = uidRef.current;
+      store.set(scopedKey(uid, STORAGE_KEYS.FAVORITES), nextIds);
+      store.set(scopedKey(uid, STORAGE_KEYS.FAVORITE_ITEMS), nextItems);
+      if (uid) void setFavoriteInFirestore(uid, item, view, !isFav).catch(() => undefined);
+    },
+    [favoriteIds, favoriteItems]
+  );
+
+  const toggleBlock = useCallback(
+    (item: MediaItem, view: MediaKind) => {
+      const key = itemBlockKey(view, itemId(item));
+      setBlockedItems((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+      const uid = uidRef.current;
+      if (uid) {
+        void setBlockedItemInFirestore(uid, key, item, view, itemId(item), !blockedItems.has(key)).catch(() => undefined);
+      }
+    },
+    [blockedItems]
+  );
+
+  const toggleCategoryBlock = useCallback(
+    (viewKind: MediaKind, category: Category) => {
+      const key = `${viewKind}:${category.category_id}`;
+      const next = { ...categoryPrefs, [key]: !categoryPrefs[key] };
+      setCategoryPrefs(next);
+      const uid = uidRef.current;
+      if (uid) void setCategoryPrefInFirestore(uid, key, next[key]).catch(() => undefined);
+    },
+    [categoryPrefs]
+  );
+
+  const lockAllAdult = useCallback(() => {
+    const next = { ...categoryPrefs };
+    (['canais', 'filmes', 'series'] as MediaKind[]).forEach((v) => {
+      (catalogs[v]?.categories || []).forEach((cat) => {
+        if (/adult|18\s*\+|xxx|porn|er[oó]tic/i.test(cat.category_name)) {
+          next[`${v}:${cat.category_id}`] = true;
+        }
+      });
+    });
+    setCategoryPrefs(next);
+  }, [catalogs, categoryPrefs]);
+
+  const openDetail = useCallback((item: MediaItem, view: MediaKind) => {
+    setDetailEpisodes(null);
+    setDetail({ item, view });
+  }, []);
+
+  const loadDetailEpisodes = useCallback(
+    async (item: MediaItem) => {
+      const eps = await fetchSaimoSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
+      setDetailEpisodes(eps);
+      setDetail((d) => (d ? { ...d, item: { ...d.item, episodes: eps } } : d));
+    },
+    [listSources.vodUrl]
+  );
+
+  const selectView = useCallback((next: NavView, focus?: 'general' | 'parental') => {
+    setView(next);
+    if (focus) setSettingsFocus(focus);
+    setSelectedCategoryId(null);
+  }, []);
+
+  // --- Render ----------------------------------------------------------------
+  if (bridgeQuery.active) {
+    return (
+      <AuthBridgeView
+        currentUser={user}
+        requestedProvider={bridgeQuery.provider}
+        bridgeState={bridgeQuery.state}
+        returnTo={bridgeQuery.returnTo}
+        onContinueInWebApp={() => {
+          window.location.href = bridgeQuery.returnTo || window.location.origin;
+        }}
+      />
+    );
+  }
+
+  const showAuthGate = authModalOpen || pendingUser !== null;
+  const detailRelated = detail
+    ? relatedMediaItems(
+        detail.view === 'filmes' ? visibleMovies : detail.view === 'series' ? visibleSeries : visibleChannels,
+        detail.item
+      )
+    : [];
+
+  return (
+    <div className="flex flex-col md:flex-row h-full w-full bg-[#080B16] text-[#F4F7FF] overflow-hidden">
+      <HeaderNav activeView={view} userLabel={userLabel} onSelectView={(v) => selectView(v)} />
+
+      <main className="flex-1 min-w-0 min-h-0 overflow-y-auto sants-scroll pb-20 md:pb-0">
+        {view === 'inicio' && (
+          <div className="px-4 sm:px-6 lg:px-8 py-5 space-y-7">
+            <HeroCarousel
+              slides={highlights}
+              favoriteIds={favoriteIds}
+              lastChannel={lastLiveChannel}
+              onOpenDetail={openDetail}
+              onPlayNow={(item, v) => void playItem(item, v)}
+              onToggleFavorite={toggleFavorite}
+              onPlayLastChannel={playLastChannel}
+            />
+            {catalogError && (
+              <p className="text-xs text-[#8E9BB8] rounded-xl bg-[#11182A] border border-white/[0.08] px-4 py-3">
+                Aviso: {catalogError}
+              </p>
+            )}
+            <ContentRail
+              title="Ao vivo agora"
+              items={visibleChannels.slice(0, 16)}
+              view="canais"
+              variant="channel"
+              favoriteIds={favoriteIds}
+              epgByChannelId={epgByChannelId}
+              onSeeAll={() => selectView('canais')}
+              onOpenItem={(item) => openDetail(item, 'canais')}
+              onToggleFavorite={toggleFavorite}
+              onToggleBlock={toggleBlock}
+            />
+            {historyItems.length > 0 && (
+              <ContentRail
+                title="Continuar assistindo"
+                items={historyItems}
+                view="filmes"
+                variant="history"
+                favoriteIds={favoriteIds}
+                onOpenItem={(item, v) => openDetail(item, v)}
+                onToggleFavorite={toggleFavorite}
+                onToggleBlock={toggleBlock}
+                onRemoveHistory={(id) => {
+                  const list = historyItemsRef.current.filter((h) => itemId(h) !== id);
+                  historyItemsRef.current = list;
+                  setHistoryItems(list);
+                  const uid = uidRef.current;
+                  if (uid) void deleteWatchProgress(uid, 'filmes', id).catch(() => undefined);
+                }}
+              />
+            )}
+            <ContentRail
+              title="Destaques do dia"
+              items={highlights.map((h) => h.item)}
+              view="filmes"
+              variant="poster"
+              favoriteIds={favoriteIds}
+              onOpenItem={(item, v) => openDetail(item, v)}
+              onToggleFavorite={toggleFavorite}
+              onToggleBlock={toggleBlock}
+            />
+            <ContentRail
+              title="Filmes"
+              items={visibleMovies.slice(0, 16)}
+              view="filmes"
+              variant="poster"
+              favoriteIds={favoriteIds}
+              onSeeAll={() => selectView('filmes')}
+              onOpenItem={(item) => openDetail(item, 'filmes')}
+              onToggleFavorite={toggleFavorite}
+              onToggleBlock={toggleBlock}
+            />
+            <ContentRail
+              title="Séries"
+              items={visibleSeries.slice(0, 16)}
+              view="series"
+              variant="poster"
+              favoriteIds={favoriteIds}
+              onSeeAll={() => selectView('series')}
+              onOpenItem={(item) => openDetail(item, 'series')}
+              onToggleFavorite={toggleFavorite}
+              onToggleBlock={toggleBlock}
+            />
+          </div>
+        )}
+
+        {view === 'canais' && (
+          <div className="px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+            <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight">Ao vivo</h1>
+            {loadingCatalogs ? (
+              <p className="text-sm text-[#8E9BB8]">A carregar canais e guia…</p>
+            ) : (
+              <LiveTVGuide
+                channels={visibleChannels}
+                categories={catalogs.canais.categories}
+                epgMap={epgMap}
+                selectedChannelId={guideChannel ? itemId(guideChannel) : null}
+                onSelectChannel={(ch) => setGuideChannel(ch)}
+                onPlayChannel={(ch) => void playItem(ch, 'canais')}
+              />
+            )}
+          </div>
+        )}
+
+        {(view === 'filmes' || view === 'series') && (
+          <div className="px-4 sm:px-6 lg:px-8 py-5">
+            <MediaGrid
+              title={view === 'filmes' ? 'Filmes' : 'Séries'}
+              subtitle={view === 'filmes' ? 'Catálogo Saimo e addons' : 'Séries do catálogo Saimo e addons'}
+              items={view === 'filmes' ? visibleMovies : visibleSeries}
+              categories={catalogs[view].categories}
+              selectedCategoryId={selectedCategoryId}
+              defaultView={view}
+              showCategories
+              loaded={catalogs[view].loaded}
+              error={catalogs[view].error}
+              emptyMessage={loadingCatalogs ? 'A carregar…' : 'Nada por aqui ainda.'}
+              favoriteIds={favoriteIds}
+              onSelectCategory={(catId) => setSelectedCategoryId(catId)}
+              onOpenItem={(item, v) => openDetail(item, v)}
+              onToggleFavorite={toggleFavorite}
+              onToggleBlock={toggleBlock}
+              onRetry={() => void reloadCatalogs()}
+            />
+          </div>
+        )}
+
+        {view === 'esportes' && (
+          <div className="px-4 sm:px-6 lg:px-8 py-5">
+            <SportsView
+              liveEvents={events}
+              channels={visibleChannels}
+              channelCategories={catalogs.canais.categories}
+              activeChannelId={activeChannelId}
+              onPlayEvent={(ev) => void playItem(ev, 'canais')}
+              onPlayChannel={(ch) => void playItem(ch, 'canais')}
+            />
+          </div>
+        )}
+
+        {view === 'favoritos' && (
+          <div className="px-4 sm:px-6 lg:px-8 py-5">
+            <MediaGrid
+              title="Minha lista"
+              subtitle="Os seus favoritos, canais, filmes e séries"
+              items={favoriteItems}
+              categories={[]}
+              selectedCategoryId={null}
+              defaultView="filmes"
+              showCategories={false}
+              loaded
+              error={null}
+              emptyMessage="Ainda não há favoritos. Toque no coração de um título para o guardar aqui."
+              favoriteIds={favoriteIds}
+              onSelectCategory={() => undefined}
+              onOpenItem={(item, v) => openDetail(item, item._view || v)}
+              onToggleFavorite={toggleFavorite}
+              onToggleBlock={toggleBlock}
+            />
+          </div>
+        )}
+
+        {view === 'historico' && (
+          <HistoryView
+            historyItems={historyItems}
+            recentChannels={recentChannels}
+            allChannels={allChannels}
+            onOpenItem={(item, v) => openDetail(item, v)}
+            onPlayChannel={(ch) => void playItem(ch, 'canais')}
+            onRemoveHistory={(id) => {
+              const list = historyItemsRef.current.filter((h) => itemId(h) !== id);
+              historyItemsRef.current = list;
+              setHistoryItems(list);
+              const uid = uidRef.current;
+              if (uid) void deleteWatchProgress(uid, 'filmes', id).catch(() => undefined);
+            }}
+            onClearHistory={() => {
+              historyItemsRef.current = [];
+              recentChannelsRef.current = [];
+              setHistoryItems([]);
+              setRecentChannels([]);
+              store.set(scopedKey(uidRef.current, STORAGE_KEYS.HISTORY), []);
+              store.set(scopedKey(uidRef.current, STORAGE_KEYS.RECENT_LIVE_CHANNELS), []);
+            }}
+          />
+        )}
+
+        {view === 'search' && (
+          <div className="px-4 sm:px-6 lg:px-8 py-5">
+            <SearchView
+              query={searchQuery}
+              results={searchResults}
+              favoriteIds={favoriteIds}
+              onQueryChange={setSearchQuery}
+              onOpenItem={(item, v) => openDetail(item, v)}
+              onToggleFavorite={toggleFavorite}
+            />
+          </div>
+        )}
+
+        {view === 'addons' && (
+          <div className="px-4 sm:px-6 lg:px-8 py-5">
+            <AddonsView
+              listSources={listSources}
+              stremioAddons={stremioAddons}
+              kodiAddons={kodiAddons}
+              stats={{
+                channelsCount: allChannels.length,
+                moviesCount: catalogs.filmes.items.length,
+                seriesCount: catalogs.series.items.length,
+              }}
+              onSaveListSources={(cfg) => {
+                setListSources(cfg);
+                const uid = uidRef.current;
+                saveListSources(uid, cfg);
+              }}
+              onAddStremioAddon={(addon) => {
+                const next = [...stremioAddons, addon];
+                setStremioAddons(next);
+                saveStremioAddons(uidRef.current, next);
+              }}
+              onToggleStremioAddon={(id) => {
+                const next = stremioAddons.map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a));
+                setStremioAddons(next);
+                saveStremioAddons(uidRef.current, next);
+              }}
+              onRemoveStremioAddon={(id) => {
+                const next = stremioAddons.filter((a) => a.id !== id);
+                setStremioAddons(next);
+                saveStremioAddons(uidRef.current, next);
+              }}
+              onAddKodiAddon={(addon) => {
+                const next = [...kodiAddons, addon];
+                setKodiAddons(next);
+                saveKodiAddons(uidRef.current, next);
+              }}
+              onUpdateKodiPlaylistUrl={(id, playlistUrl) => {
+                const next = kodiAddons.map((a) => (a.id === id ? { ...a, playlistUrl } : a));
+                setKodiAddons(next);
+                saveKodiAddons(uidRef.current, next);
+              }}
+              onToggleKodiAddon={(id) => {
+                const next = kodiAddons.map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a));
+                setKodiAddons(next);
+                saveKodiAddons(uidRef.current, next);
+              }}
+              onRemoveKodiAddon={(id) => {
+                const next = kodiAddons.filter((a) => a.id !== id);
+                setKodiAddons(next);
+                saveKodiAddons(uidRef.current, next);
+              }}
+            />
+          </div>
+        )}
+
+        {view === 'perfil' && (
+          <div className="px-4 sm:px-6 lg:px-8 py-5">
+            <ProfileView
+              userLabel={userLabel}
+              userEmail={userEmail}
+              isCloudConnected={!!user}
+              favoritesCount={favoriteIds.length}
+              historyCount={historyItems.length + recentChannels.length}
+              parentalActive={Object.values(categoryPrefs).some(Boolean) || blockedItems.size > 0}
+              onUpdateDisplayName={async (nextName) => {
+                if (user) {
+                  try {
+                    await updateProfile(user, { displayName: nextName });
+                  } catch {
+                    // Nome local: sem sessão, não há onde guardar.
+                  }
+                }
+              }}
+              onNavigate={(v, focus) => selectView(v, focus)}
+              onOpenAuthModal={() => setAuthModalOpen(true)}
+              onSignOut={() => {
+                void signOut(auth).catch(() => undefined);
+                setUser(null);
+              }}
+            />
+          </div>
+        )}
+
+        {view === 'configuracoes' && (
+          <SettingsView
+            catalogs={catalogs}
+            categoryPrefs={categoryPrefs}
+            blockedItems={blockedItems}
+            parentalPassword={parentalPassword}
+            autoOpenLastChannel={autoOpenLastChannel}
+            userLabel={userLabel}
+            userEmail={userEmail}
+            userProvider={userProvider}
+            isCloudConnected={!!user}
+            initialFocusSection={settingsFocus}
+            onOpenAuthModal={() => setAuthModalOpen(true)}
+            onSignOut={() => {
+              void signOut(auth).catch(() => undefined);
+              setUser(null);
+            }}
+            onToggleCategoryBlock={toggleCategoryBlock}
+            onLockAllAdult={lockAllAdult}
+            onUnblockItem={(key) => {
+              setBlockedItems((prev) => {
+                const next = new Set(prev);
+                next.delete(key);
+                return next;
+              });
+            }}
+            onChangePassword={(newPassword) => {
+              setParentalPassword(newPassword);
+              store.set(scopedKey(uidRef.current, STORAGE_KEYS.PARENTAL_PASSWORD), newPassword);
+              const uid = uidRef.current;
+              if (uid) void updateParentalPinInFirestore(uid, newPassword).catch(() => undefined);
+            }}
+            onToggleAutoOpenLastChannel={(enabled) => {
+              setAutoOpenLastChannel(enabled);
+              const uid = uidRef.current;
+              if (uid) void updateAutoOpenLastChannelInFirestore(uid, enabled).catch(() => undefined);
+            }}
+            onReloadAll={() => void reloadCatalogs()}
+            onOpenAddons={() => selectView('addons')}
+          />
+        )}
+      </main>
+
+      <MobileBottomNav activeView={view} onSelectView={(v) => selectView(v)} />
+
+      {guideChannel && view === 'canais' && !playing && (
+        <MiniLivePlayer
+          channel={guideChannel}
+          playUrl={resolveItemSources(guideChannel)[0]?.url}
+          onExpand={() => void playItem(guideChannel, 'canais')}
+          onClose={() => setGuideChannel(null)}
+        />
+      )}
+
+      {detail && (
+        <DetailModal
+          item={detail.item}
+          view={detail.view}
+          isFavorite={favoriteIds.includes(itemId(detail.item))}
+          related={detailRelated}
+          episodes={detailEpisodes}
+          onLoadEpisodes={detail.view === 'series' ? (item) => void loadDetailEpisodes(item) : undefined}
+          onPlay={(item, v, episode) => void playItem(item, v, episode)}
+          onOpenItem={(item, v) => openDetail(item, v)}
+          onToggleFavorite={toggleFavorite}
+          onToggleBlock={toggleBlock}
+          onClose={() => setDetail(null)}
+        />
+      )}
+
+      {playing && (
+        <PlayerModal
+          item={playing.item}
+          view={playing.view}
+          sources={playing.sources}
+          episodeSources={playing.episodeSources}
+          epg={
+            playing.view === 'canais'
+              ? epgByChannelId[itemId(playing.item)] || null
+              : null
+          }
+          onClose={() => setPlaying(null)}
+          onToggleFavorite={toggleFavorite}
+          onOpenGuide={() => {
+            setPlaying(null);
+            selectView('canais');
+          }}
+          onProgress={handlePlayerProgress}
+        />
+      )}
+
+      {showAuthGate && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+          <AuthGate
+            pendingUser={pendingUser}
+            allowLocalMode
+            onClose={() => setAuthModalOpen(false)}
+            onEnterLocalMode={() => {
+              setLocalMode(true);
+              setAuthModalOpen(false);
+              setPendingUser(null);
+            }}
+            onVerificationConfirmed={(refreshedUser) => {
+              setUser(refreshedUser);
+              setPendingUser(null);
+              setAuthModalOpen(false);
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
