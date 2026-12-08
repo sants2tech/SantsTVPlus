@@ -3,8 +3,57 @@
 // o DNS e reescreve os segmentos de playlists M3U8 para URLs https do
 // próprio proxy, para que vídeo http toque dentro da página https.
 // Sem ecrã de DNS 1.1.1.1, sem "página separada".
+//
+// NOTA: esta função é autocontida de propósito — NÃO importar de ../src.
+// A Vercel compila api/*.ts para ESM e o import sem extensão de
+// '../src/utils/streamProxy' falhava no runtime com
+// ERR_MODULE_NOT_FOUND (verificado nos logs: /api/proxy 500).
+// A lógica de reescrita abaixo é a mesma de src/utils/streamProxy.ts.
 
-import { rewriteM3U8Playlist } from '../src/utils/streamProxy';
+const PROXY_PATH = '/api/proxy';
+
+function proxyStreamUrl(rawUrl: string, base = ''): string {
+  const url = String(rawUrl || '').trim();
+  if (!url) return url;
+  try {
+    if (new URL(url).protocol !== 'http:') return url;
+  } catch {
+    return url;
+  }
+  const origin = String(base || '').replace(/\/+$/, '');
+  return `${origin}${PROXY_PATH}?url=${encodeURIComponent(url)}`;
+}
+
+function rewritePlaylistLine(line: string, playlistUrl: string, base = ''): string {
+  const trimmed = String(line || '').trim();
+  if (!trimmed || trimmed.startsWith('#')) {
+    const keyMatch = trimmed.match(/^(#EXT-X-KEY:[^]*?URI=")([^"]+)(".*)$/);
+    if (keyMatch) {
+      let resolved = keyMatch[2];
+      try {
+        resolved = new URL(keyMatch[2], playlistUrl).toString();
+      } catch {
+        // mantém o valor original
+      }
+      return `${keyMatch[1]}${proxyStreamUrl(resolved, base)}${keyMatch[3]}`;
+    }
+    return line;
+  }
+  let resolved = trimmed;
+  try {
+    resolved = new URL(trimmed, playlistUrl).toString();
+  } catch {
+    // mantém o valor original
+  }
+  return proxyStreamUrl(resolved, base);
+}
+
+function rewriteM3U8Playlist(playlistText: string, playlistUrl: string, base = ''): string {
+  return String(playlistText || '')
+    .split(/\r?\n/)
+    .map((line) => rewritePlaylistLine(line, playlistUrl, base))
+    .join('\n');
+}
 
 const PRIVATE_HOST_REGEX =
   /^(localhost|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|169\.254\.\d+\.\d+|::1|\[::1\]|.*\.local)$/i;

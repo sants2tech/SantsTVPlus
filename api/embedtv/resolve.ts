@@ -1,6 +1,29 @@
 // SantsTV+ — resolução de embed EmbedTV para HLS (função serverless Vercel)
 // Espelha /api/embedtv/resolve do server.ts (dev local).
-import { extractCleanEmbedHlsUrl } from '../../src/utils/embedtv';
+//
+// NOTA: função autocontida de propósito — NÃO importar de ../../src.
+// A Vercel compila api/*.ts para ESM e o import sem extensão falhava
+// no runtime com ERR_MODULE_NOT_FOUND (/api/embedtv/resolve 500).
+// A extração abaixo é a mesma de src/utils/embedtv.ts.
+
+function extractCleanEmbedHlsUrl(html: string): string | null {
+  if (!html || typeof html !== 'string') return null;
+  const patterns = [
+    /\bconst\s+src\s*=\s*["'](https?:[^"']+\.m3u8[^"']*)["']/i,
+    /\bsource\s*:\s*["'](https?:[^"']+\.m3u8[^"']*)["']/i,
+    /["'](https?:\\?\/\\?\/[^"']+\.m3u8[^"']*)["']/i,
+  ];
+  for (const re of patterns) {
+    const match = html.match(re);
+    if (!match?.[1]) continue;
+    const candidate = match[1].replace(/\\\//g, '/').trim();
+    if (!/^https?:\/\//i.test(candidate)) continue;
+    if (/\/hls\/live\/2000341\/test\/master\.m3u8/i.test(candidate)) continue;
+    if (/servetraff|doubleclick|googlesyndication/i.test(candidate)) continue;
+    return candidate;
+  }
+  return null;
+}
 
 export default async function handler(req: any, res: any): Promise<void> {
   res.setHeader('Access-Control-Allow-Origin', '*');
