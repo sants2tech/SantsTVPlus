@@ -33,7 +33,7 @@ import { HeroCarousel } from './components/HeroCarousel';
 import { ContentRail } from './components/ContentRail';
 import { MediaGrid } from './components/MediaGrid';
 import { SearchView } from './components/SearchView';
-import { SportsView } from './components/SportsView';
+import { FutebolView } from './components/FutebolView';
 import { HistoryView } from './components/HistoryView';
 import { ProfileView } from './components/ProfileView';
 import { SettingsView } from './components/SettingsView';
@@ -77,11 +77,13 @@ import {
 } from './services/storage';
 import {
   emptyLoadedCatalogs,
+  fetchFichasEntry,
   fetchJson,
   fetchSantsTVSeriesEpisodesFor,
   fetchStremioMetaEpisodes,
   fetchNixplayMovieFallback,
   fetchText,
+  fetchTmdbIdFromFichas,
   findStremioTitleMatch,
   loadSantsTVCatalogs,
   resolveItemSources,
@@ -124,6 +126,19 @@ import {
   saveDisabledServers,
   type ServerInfo,
 } from './utils/servers';
+import {
+  clearSeriesResume,
+  episodeLabel,
+  findEpisode,
+  firstEpisode,
+  isResumeFinished,
+  loadSeriesResume,
+  localResumeStorage,
+  nextEpisode,
+  saveSeriesResume,
+  type SeriesResume,
+} from './utils/seriesResume';
+import { registerFichasPosterResolver } from './utils/posterCache';
 
 const EMPTY_CATALOGS: CatalogMap = {
   canais: { categories: [], items: [], loaded: false, error: null },
@@ -151,6 +166,10 @@ interface PlayingState {
   blockedByServerFilter?: boolean;
   /** O fallback Stremio por título foi tentado e não encontrou nada. */
   stremioFallbackTried?: boolean;
+  /** Episódio a tocar (séries) — para o retomar e o próximo episódio. */
+  episode?: SantsTVEpisode;
+  /** Retomar no segundo exato (séries). */
+  startAt?: number;
 }
 
 interface DetailState {
@@ -247,6 +266,12 @@ export default function App(): React.ReactElement {
   const [playing, setPlaying] = useState<PlayingState | null>(null);
   const playingRef = useRef<PlayingState | null>(null);
   playingRef.current = playing;
+  // Próximo episódio automático (séries): contagem decrescente depois
+  // de um episódio acabar; fim da série quando era o último episódio.
+  const [nextUp, setNextUp] = useState<{ episode: SantsTVEpisode; secondsLeft: number } | null>(
+    null
+  );
+  const [seriesEnded, setSeriesEnded] = useState(false);
   const [detail, setDetail] = useState<DetailState | null>(null);
   const [detailEpisodes, setDetailEpisodes] = useState<Record<string, SantsTVEpisode[]> | null>(null);
   // A carregar os episódios do detalhe (o detalhe abre a série e a
@@ -672,6 +697,40 @@ export default function App(): React.ReactElement {
     []
   );
 
+  // --- Retomar de séries -----------------------------------------------------
+  // Último progresso visto (para guardar o retomar exato ao fechar o
+  // player — o flush de 10 s do histórico pode estar atrasado).
+  const latestProgressRef = useRef<{ seconds: number; duration: number } | null>(null);
+  const seriesResumeSaveAtRef = useRef(0);
+
+  /** Guarda o retomar da série a tocar (temporada, episódio, segundo). */
+  const saveSeriesResumeNow = useCallback(() => {
+    const current = playingRef.current;
+    const latest = latestProgressRef.current;
+    if (!current || current.view !== 'series' || !current.episode || !latest) return;
+    if (!latest.duration || latest.seconds <= 0) return;
+    saveSeriesResume(
+      localResumeStorage,
+      scopedKey(uidRef.current, STORAGE_KEYS.SERIES_RESUME),
+      itemId(current.item),
+      {
+        season: current.episode.season,
+        episode: current.episode.episode,
+        time: latest.seconds,
+        duration: latest.duration,
+        updatedAt: Date.now(),
+      }
+    );
+  }, []);
+
+  /** Fechar o player: guarda o retomar exato antes de desmontar. */
+  const closePlayer = useCallback(() => {
+    saveSeriesResumeNow();
+    setNextUp(null);
+    setSeriesEnded(false);
+    setPlaying(null);
+  }, [saveSeriesResumeNow]);
+
   // Streams crus de um item de addon Stremio (/stream/{type}/{id}.json),
   // sem filtro de servidores (quem chama aplica-o e decide o
   // blockedByServerFilter). Devolve [] sem addon ativo ou sem resposta.
@@ -721,8 +780,123 @@ export default function App(): React.ReactElement {
     [catalogs, disabledServers, fetchStremioItemStreams]
   );
 
+  /**
+   * Episódios de uma série, sem tocar no estado do detalhe: a mesma
+   * orquestração do loadDetailEpisodes (Xtream, Stremio, Saimo + fallback
+   * Stremio por título). Usado pelo playItem (Reproduzir da série sem
+   * episódio escolhido) e pelo próximo episódio automático.
+   */
+  const fetchEpisodesFor = useCallback(
+    async (item: MediaItem): Promise<{
+      eps: Record<string, SantsTVEpisode[]>;
+      sourceLabel: string | null;
+      noEpsHint: string | null;
+    }> => {
+      let eps: Record<string, SantsTVEpisode[]> = {};
+      let sourceLabel: string | null = null;
+      let noEpsHint: string | null = null;
+      if (normalizeListSourceKind(listSources.sourceKind) === 'xtream' && listSources.xtream) {
+        // Episódios Xtream: get_series_info do painel.
+        eps = await fetchXtreamSeriesEpisodes(
+          listSources.xtream,
+          String(item._srcId || item.series_id || '')
+        ).catch(() => ({}));
+      } else if (item.addon_id) {
+        // Série de addon Stremio: episódios via /meta do addon (a lista
+        // Saimo não tem episódios, e o detalhe Stremio também não os
+        // tinha — era "Nenhum episódio encontrado" para todas as séries).
+        const addon = stremioAddons.find((a) => a.id === item.addon_id && a.enabled);
+        if (addon) {
+          eps = await fetchStremioMetaEpisodes(
+            addon.baseUrl,
+            addon.id,
+            String(item._srcId || '')
+          ).catch(() => ({}));
+          if (Object.keys(eps).length) {
+            sourceLabel = `Episódios via addon Stremio · ${addon.name}`;
+          }
+        }
+      } else {
+        eps = await fetchSantsTVSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
+        if (!Object.keys(eps).length) {
+          // Sem episódios no ficheiro de episódios da lista Saimo:
+          // tentar o mesmo título (+ano) num addon Stremio ativo já
+          // carregado.
+          const match = findStremioTitleMatch(
+            catalogs.series.items,
+            item.name || item.title || '',
+            item.year
+          );
+          const addon = match
+            ? stremioAddons.find((a) => a.id === match.addon_id && a.enabled)
+            : undefined;
+          if (match && addon) {
+            eps = await fetchStremioMetaEpisodes(
+              addon.baseUrl,
+              addon.id,
+              String(match._srcId || '')
+            ).catch(() => ({}));
+            if (Object.keys(eps).length) {
+              sourceLabel = `Episódios via addon Stremio · ${addon.name}`;
+            }
+          }
+          if (!Object.keys(eps).length) {
+            noEpsHint = stremioAddons.some((a) => a.enabled)
+              ? 'Esta lista não traz episódios para esta série, e os addons Stremio ativos também não têm este título.'
+              : 'Esta lista não traz episódios para esta série. Adicione um addon Stremio em Configurações › Fonte da lista para ver os episódios.';
+          }
+        }
+      }
+      return { eps, sourceLabel, noEpsHint };
+    },
+    [listSources, stremioAddons, catalogs]
+  );
+
   const playItem = useCallback(
-    async (item: MediaItem, view: MediaKind, episode?: SantsTVEpisode) => {
+    async (
+      item: MediaItem,
+      view: MediaKind,
+      episode?: SantsTVEpisode,
+      options?: { fromStart?: boolean; startAt?: number }
+    ) => {
+      // Troca de conteúdo: guardar o retomar do episódio anterior antes
+      // de o substituir, e limpar a contagem do próximo episódio.
+      saveSeriesResumeNow();
+      setNextUp(null);
+      setSeriesEnded(false);
+      // Séries sem episódio escolhido (botão Reproduzir do detalhe,
+      // "Continuar assistindo" ou próximo episódio automático): resolver
+      // o episódio — S1E1 quando nunca vista, ou o retomar exato
+      // (temporada, episódio e segundo) quando já foi assistida. "Do
+      // início" ignora o retomar e apaga-o.
+      let startAt = options?.startAt ?? 0;
+      if (view === 'series' && !episode) {
+        const resumeKey = scopedKey(uidRef.current, STORAGE_KEYS.SERIES_RESUME);
+        const resume = options?.fromStart
+          ? null
+          : loadSeriesResume(localResumeStorage, resumeKey, itemId(item));
+        if (options?.fromStart) {
+          clearSeriesResume(localResumeStorage, resumeKey, itemId(item));
+        }
+        const { eps } = await fetchEpisodesFor(item);
+        if (resume && !isResumeFinished(resume)) {
+          episode = findEpisode(eps, resume.season, resume.episode) || firstEpisode(eps);
+          if (
+            episode &&
+            episode.season === resume.season &&
+            episode.episode === resume.episode
+          ) {
+            startAt = resume.time;
+          }
+        } else if (resume && isResumeFinished(resume)) {
+          // Parou nos últimos segundos do episódio: o retomar é o seguinte.
+          episode = nextEpisode(eps, resume.season, resume.episode) || firstEpisode(eps);
+        } else {
+          episode = firstEpisode(eps);
+        }
+        // Sem episódios em lado nenhum: o caminho normal mostra o cartão
+        // de erro honesto (sem fontes para tocar).
+      }
       let sources: StreamSource[] = [];
       let episodeSources: StreamSource[] | undefined;
       let blockedByServerFilter = false;
@@ -837,7 +1011,16 @@ export default function App(): React.ReactElement {
       setDetail(null);
       setGuideChannel(view === 'canais' ? item : guideChannel);
       setActiveChannelId(view === 'canais' ? itemId(item) : activeChannelId);
-      setPlaying({ item, view, sources, episodeSources, blockedByServerFilter, stremioFallbackTried });
+      setPlaying({
+        item,
+        view,
+        sources,
+        episodeSources,
+        blockedByServerFilter,
+        stremioFallbackTried,
+        episode,
+        startAt,
+      });
       recordHistory(item, view, 0, 0);
       if (view === 'canais') {
         const entry: RecentChannel = { id: itemId(item), name: itemName(item), at: Date.now() };
@@ -853,7 +1036,7 @@ export default function App(): React.ReactElement {
         setLastLiveChannel({ id: entry.id, name: entry.name });
       }
     },
-    [stremioAddons, guideChannel, activeChannelId, recordHistory, disabledServers, fetchStremioItemStreams, listSources, tryStremioTitleFallback]
+    [stremioAddons, guideChannel, activeChannelId, recordHistory, disabledServers, fetchStremioItemStreams, listSources, tryStremioTitleFallback, fetchEpisodesFor, saveSeriesResumeNow]
   );
 
   /**
@@ -899,16 +1082,28 @@ export default function App(): React.ReactElement {
     if (channel) void playItem(channel, 'canais');
   }, [lastLiveChannel, allChannels, playItem]);
 
-  // Minimizar o player: fecha o ecrã inteiro e mantém o canal no MiniLivePlayer.
+  // Minimizar o player: guarda o retomar exato, fecha o ecrã inteiro e
+  // mantém o canal no MiniLivePlayer.
   const handleMinimizePlayer = useCallback(() => {
     if (!playing) return;
+    saveSeriesResumeNow();
     if (playing.view === 'canais') setGuideChannel(playing.item);
     setPlaying(null);
-  }, [playing]);
+  }, [playing, saveSeriesResumeNow]);
 
   const handlePlayerProgress = useCallback(
     (seconds: number, duration: number) => {
       if (!playing) return;
+      latestProgressRef.current = { seconds, duration };
+      // Retomar da série: guarda-se no máximo de 5 em 5 s (o timeupdate
+      // dispara várias vezes por segundo) e ao fechar o player.
+      if (playing.view === 'series' && playing.episode && duration > 0 && seconds > 0) {
+        const now = Date.now();
+        if (now - seriesResumeSaveAtRef.current >= 5000) {
+          seriesResumeSaveAtRef.current = now;
+          saveSeriesResumeNow();
+        }
+      }
       if (progressFlushRef.current !== null) return;
       progressFlushRef.current = window.setTimeout(() => {
         progressFlushRef.current = null;
@@ -916,8 +1111,58 @@ export default function App(): React.ReactElement {
         recordHistory(playing.item, playing.view, duration ? seconds / duration : 0, duration);
       }, 10000);
     },
-    [playing, recordHistory]
+    [playing, recordHistory, saveSeriesResumeNow]
   );
+
+  /**
+   * Fim de um episódio (séries): resolve o seguinte e começa a contagem
+   * decrescente de 10 s (o utilizador pode cancelar ou ver já). Sem
+   * episódio seguinte, é o fim da série: apaga-se o retomar e mostra-se
+   * o cartão de fim (ver do início ou fechar). Filmes e canais não têm
+   * "seguinte" — o onEnded do player só chega aqui para séries com
+   * episódio.
+   */
+  const handlePlayerEnded = useCallback(async () => {
+    const current = playingRef.current;
+    if (!current || current.view !== 'series' || !current.episode) return;
+    const resumeKey = scopedKey(uidRef.current, STORAGE_KEYS.SERIES_RESUME);
+    const { eps } = await fetchEpisodesFor(current.item).catch(() => ({
+      eps: {} as Record<string, SantsTVEpisode[]>,
+    }));
+    const next = nextEpisode(eps, current.episode.season, current.episode.episode);
+    if (!next) {
+      clearSeriesResume(localResumeStorage, resumeKey, itemId(current.item));
+      setSeriesEnded(true);
+      return;
+    }
+    // O retomar passa para o episódio seguinte (segundo 0): se o
+    // utilizador fechar o app a meio da contagem, o Reproduzir volta ao
+    // episódio seguinte e não ao que acabou.
+    saveSeriesResume(localResumeStorage, resumeKey, itemId(current.item), {
+      season: next.season,
+      episode: next.episode,
+      time: 0,
+      duration: 0,
+      updatedAt: Date.now(),
+    });
+    setNextUp({ episode: next, secondsLeft: 10 });
+  }, [fetchEpisodesFor]);
+
+  // Contagem decrescente do próximo episódio: a 0 s, toca o seguinte.
+  useEffect(() => {
+    if (!nextUp) return;
+    if (nextUp.secondsLeft <= 0) {
+      const current = playingRef.current;
+      const ep = nextUp.episode;
+      setNextUp(null);
+      if (current) void playItem(current.item, 'series', ep);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setNextUp((prev) => (prev ? { ...prev, secondsLeft: prev.secondsLeft - 1 } : prev));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [nextUp, playItem]);
 
   // --- Favoritos / bloqueios / preferências ----------------------------------
   const toggleFavorite = useCallback(
@@ -993,73 +1238,19 @@ export default function App(): React.ReactElement {
       const token = ++detailEpisodesLoadTokenRef.current;
       setDetailEpisodesLoading(true);
       try {
-        let eps: Record<string, SantsTVEpisode[]> = {};
-        let sourceLabel: string | null = null;
-        let noEpsHint: string | null = null;
-        if (normalizeListSourceKind(listSources.sourceKind) === 'xtream' && listSources.xtream) {
-          // Episódios Xtream: get_series_info do painel.
-          eps = await fetchXtreamSeriesEpisodes(
-            listSources.xtream,
-            String(item._srcId || item.series_id || '')
-          ).catch(() => ({}));
-        } else if (item.addon_id) {
-          // Série de addon Stremio: episódios via /meta do addon (a lista
-          // Saimo não tem episódios, e o detalhe Stremio também não os
-          // tinha — era "Nenhum episódio encontrado" para todas as séries).
-          const addon = stremioAddons.find((a) => a.id === item.addon_id && a.enabled);
-          if (addon) {
-            eps = await fetchStremioMetaEpisodes(
-              addon.baseUrl,
-              addon.id,
-              String(item._srcId || '')
-            ).catch(() => ({}));
-            if (Object.keys(eps).length) {
-              sourceLabel = `Episódios via addon Stremio · ${addon.name}`;
-            }
-          }
-        } else {
-        eps = await fetchSantsTVSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
-        if (!Object.keys(eps).length) {
-          // Sem episódios no ficheiro de episódios da lista Saimo:
-          // tentar o mesmo título (+ano) num addon Stremio ativo já
-          // carregado.
-          const match = findStremioTitleMatch(
-            catalogs.series.items,
-            item.name || item.title || '',
-            item.year
-          );
-          const addon = match
-            ? stremioAddons.find((a) => a.id === match.addon_id && a.enabled)
-            : undefined;
-          if (match && addon) {
-            eps = await fetchStremioMetaEpisodes(
-              addon.baseUrl,
-              addon.id,
-              String(match._srcId || '')
-            ).catch(() => ({}));
-            if (Object.keys(eps).length) {
-              sourceLabel = `Episódios via addon Stremio · ${addon.name}`;
-            }
-          }
-          if (!Object.keys(eps).length) {
-            noEpsHint = stremioAddons.some((a) => a.enabled)
-              ? 'Esta lista não traz episódios para esta série, e os addons Stremio ativos também não têm este título.'
-              : 'Esta lista não traz episódios para esta série. Adicione um addon Stremio em Configurações › Fonte da lista para ver os episódios.';
-          }
-        }
-      }
-      // O detalhe pode ter mudado enquanto a carga corria (o utilizador
-      // abriu outra série): resultados velhos são descartados.
-      if (detailEpisodesLoadTokenRef.current !== token) return;
-      setDetailEpisodes(eps);
-      setDetailEpisodesSource(sourceLabel);
-      setDetailNoEpisodesHint(noEpsHint);
-      setDetail((d) => (d ? { ...d, item: { ...d.item, episodes: eps } } : d));
+        const { eps, sourceLabel, noEpsHint } = await fetchEpisodesFor(item);
+        // O detalhe pode ter mudado enquanto a carga corria (o utilizador
+        // abriu outra série): resultados velhos são descartados.
+        if (detailEpisodesLoadTokenRef.current !== token) return;
+        setDetailEpisodes(eps);
+        setDetailEpisodesSource(sourceLabel);
+        setDetailNoEpisodesHint(noEpsHint);
+        setDetail((d) => (d ? { ...d, item: { ...d.item, episodes: eps } } : d));
       } finally {
         if (detailEpisodesLoadTokenRef.current === token) setDetailEpisodesLoading(false);
       }
     },
-    [listSources, stremioAddons, catalogs]
+    [fetchEpisodesFor]
   );
 
   // Os episódios carregam sozinhos ao abrir o detalhe da série (igual
@@ -1072,6 +1263,45 @@ export default function App(): React.ReactElement {
     if (detailEpisodes !== null || detailEpisodesLoading) return;
     void loadDetailEpisodes(detail.item);
   }, [detail, detailEpisodes, detailEpisodesLoading, loadDetailEpisodes]);
+
+  // Retomar da série aberta no detalhe (para o botão Continuar / Do
+  // início): lê-se quando o detalhe abre; o retomar guarda-se enquanto
+  // se vê o episódio e volta a ler-se ao reabrir o detalhe.
+  const [detailSeriesResume, setDetailSeriesResume] = useState<SeriesResume | null>(null);
+  useEffect(() => {
+    if (!detail || detail.view !== 'series') {
+      setDetailSeriesResume(null);
+      return;
+    }
+    setDetailSeriesResume(
+      loadSeriesResume(
+        localResumeStorage,
+        scopedKey(uidRef.current, STORAGE_KEYS.SERIES_RESUME),
+        itemId(detail.item)
+      )
+    );
+  }, [detail]);
+
+  // Resolver o id do TMDB de um título no fichas.txt (para a sinopse
+  // direta por id no detalhe).
+  const resolveDetailTmdbId = useCallback(
+    (item: MediaItem) =>
+      fetchTmdbIdFromFichas(listSources.vodUrl, itemName(item), String(item.year || '')),
+    [listSources]
+  );
+
+  // Pôsteres do fichas.txt (capas locais, sem gastar o TMDB): o
+  // resolvedor usa a base VOD ativa; sem registo, o posterCache usa a
+  // base padrão.
+  useEffect(() => {
+    registerFichasPosterResolver(async (title: string, year: string) => {
+      const entry = await fetchFichasEntry(listSources.vodUrl, title, year).catch(
+        () => null
+      );
+      if (!entry || !entry.poster) return null;
+      return { poster: entry.poster, tmdbId: Number(entry.id) || undefined };
+    });
+  }, [listSources.vodUrl]);
 
   const selectView = useCallback((next: NavView, focus?: 'general' | 'parental') => {
     setView(next);
@@ -1277,16 +1507,10 @@ export default function App(): React.ReactElement {
           </div>
         )}
 
+        {/* Futebol: conteúdo do repositório FutebolAoVivo (central de partidas ao vivo/próximos jogos, sem streams) */}
         {view === 'esportes' && (
           <div className="px-4 sm:px-6 lg:px-8 py-5">
-            <SportsView
-              liveEvents={events}
-              channels={visibleChannels}
-              channelCategories={catalogs.canais.categories}
-              activeChannelId={activeChannelId}
-              onPlayEvent={(ev) => void playItem(ev, 'canais')}
-              onPlayChannel={(ch) => void playItem(ch, 'canais')}
-            />
+            <FutebolView />
           </div>
         )}
 
@@ -1515,7 +1739,10 @@ export default function App(): React.ReactElement {
             setDetail(null);
             selectView('addons');
           }}
-          onPlay={(item, v, episode) => void playItem(item, v, episode)}
+          onPlay={(item, v, episode, options) => void playItem(item, v, episode, options)}
+          onPlayFromStart={(item, v) => void playItem(item, v, undefined, { fromStart: true })}
+          seriesResume={detail.view === 'series' ? detailSeriesResume : null}
+          resolveTmdbId={resolveDetailTmdbId}
           onOpenItem={(item, v) => openDetail(item, v)}
           onToggleFavorite={toggleFavorite}
           onToggleBlock={toggleBlock}
@@ -1525,7 +1752,7 @@ export default function App(): React.ReactElement {
 
       {playing && (
         <PlayerModal
-          key={`${itemId(playing.item)}|${playing.sources.length}|${playing.sources[0]?.url ?? ''}`}
+          key={`${itemId(playing.item)}|${playing.episode?.season ?? ''}-${playing.episode?.episode ?? ''}|${playing.sources.length}|${playing.sources[0]?.url ?? ''}`}
           item={playing.item}
           view={playing.view}
           sources={playing.sources}
@@ -1542,7 +1769,7 @@ export default function App(): React.ReactElement {
           categories={catalogs.canais.categories}
           epgMap={epgMap}
           favoriteIds={favoriteIds}
-          onClose={() => setPlaying(null)}
+          onClose={closePlayer}
           onToggleFavorite={toggleFavorite}
           onZapChannel={(ch) => void playItem(ch, 'canais')}
           onSelectGuideChannel={(ch) => setGuideChannel(ch)}
@@ -1550,6 +1777,32 @@ export default function App(): React.ReactElement {
           onOverlayChange={setPlayerOverlayOpen}
           closeOverlayRequest={closeOverlayRequest}
           onProgress={handlePlayerProgress}
+          onEnded={handlePlayerEnded}
+          startAt={playing.startAt}
+          nextUp={
+            nextUp
+              ? {
+                  label: `${itemName(playing.item)} · ${episodeLabel(nextUp.episode)}`,
+                  secondsLeft: nextUp.secondsLeft,
+                  onPlayNow: () => {
+                    const ep = nextUp.episode;
+                    setNextUp(null);
+                    void playItem(playing.item, 'series', ep);
+                  },
+                  onCancel: () => setNextUp(null),
+                }
+              : null
+          }
+          seriesEnded={
+            seriesEnded
+              ? {
+                  onReplayFromStart: () => {
+                    setSeriesEnded(false);
+                    void playItem(playing.item, 'series', undefined, { fromStart: true });
+                  },
+                }
+              : null
+          }
         />
       )}
 

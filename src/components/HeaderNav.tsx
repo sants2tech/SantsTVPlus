@@ -26,7 +26,7 @@ const PRIMARY_NAV: Array<{ view: NavView; label: string; icon: React.ReactNode }
   { view: 'canais', label: 'Ao vivo', icon: <Tv className="w-[18px] h-[18px]" /> },
   { view: 'filmes', label: 'Filmes', icon: <Film className="w-[18px] h-[18px]" /> },
   { view: 'series', label: 'Séries', icon: <Tv2 className="w-[18px] h-[18px]" /> },
-  { view: 'esportes', label: 'Esportes', icon: <Trophy className="w-[18px] h-[18px]" /> },
+  { view: 'esportes', label: 'Futebol', icon: <Trophy className="w-[18px] h-[18px]" /> },
   { view: 'favoritos', label: 'Minha lista', icon: <Heart className="w-[18px] h-[18px]" /> },
   { view: 'historico', label: 'Histórico', icon: <Clock className="w-[18px] h-[18px]" /> },
   { view: 'search', label: 'Pesquisar', icon: <Search className="w-[18px] h-[18px]" /> },
@@ -39,7 +39,7 @@ const MOBILE_BOTTOM_NAV: Array<{ view: NavView; label: string; icon: React.React
   { view: 'canais', label: 'Ao vivo', icon: <Tv className="w-[18px] h-[18px]" /> },
   { view: 'filmes', label: 'Filmes', icon: <Film className="w-[18px] h-[18px]" /> },
   { view: 'series', label: 'Séries', icon: <Tv2 className="w-[18px] h-[18px]" /> },
-  { view: 'esportes', label: 'Esportes', icon: <Trophy className="w-[18px] h-[18px]" /> },
+  { view: 'esportes', label: 'Futebol', icon: <Trophy className="w-[18px] h-[18px]" /> },
 ];
 
 export const HeaderNav: React.FC<HeaderNavProps> = ({

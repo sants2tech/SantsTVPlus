@@ -47,6 +47,8 @@ export const STORAGE_KEYS = {
   LIST_SOURCES: 'santstv-list-sources-v1',
   STREMIO_ADDONS: 'santstv-stremio-addons-v1',
   KODI_ADDONS: 'santstv-kodi-addons-v1',
+  /** Retomar de séries: mapa id-da-série -> {temporada, episódio, segundo}. */
+  SERIES_RESUME: 'santstv-series-resume-v1',
 } as const;
 
 export function scopedKey(uid: string | null | undefined, key: string): string {

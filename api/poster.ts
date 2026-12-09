@@ -1,5 +1,6 @@
 // SantsTV+ — /api/poster (função serverless Vercel)
 // Devolve o poster de um filme/série: GET /api/poster?title=...&year=...&kind=movie|tv
+// ou direto por id do TMDB: GET /api/poster?tmdbId=...&kind=movie|tv
 // -> { poster: <url https da imagem> | null, source: 'tmdb'|'itunes'|'tvmaze'|null,
 //      tmdbId?, voteAverage?, releaseDate?, genres?, overview? }
 //
@@ -34,6 +35,8 @@ export interface PosterCandidate {
   voteAverage?: number;
   releaseDate?: string;
   genreIds?: number[];
+  /** Nomes de géneros já em pt-BR (só no detalhe por id). */
+  genreNames?: string[];
   overview?: string;
 }
 
@@ -169,6 +172,50 @@ async function fetchTmdbPoster(
   return pickPosterCandidate(candidates, title, year);
 }
 
+/**
+ * Detalhe direto por id do TMDB (`/movie/{id}` ou `/tv/{id}`,
+ * language=pt-BR): sem pesquisa por título — o id vem do `fichas.txt`
+ * do catálogo, por isso o casamento é exato. Devolve o candidato mesmo
+ * quando o TMDB não tem poster (a sinopse e os metadados continuam a
+ * valer — nunca se deita fora uma sinopse só porque falta o poster).
+ */
+export async function fetchTmdbById(
+  kind: PosterKind,
+  tmdbId: number,
+  apiKey: string
+): Promise<PosterCandidate | null> {
+  const type = kind === 'tv' ? 'tv' : 'movie';
+  const params = new URLSearchParams({ api_key: apiKey, language: 'pt-BR' });
+  const res = await fetchWithTimeout(
+    `https://api.themoviedb.org/3/${type}/${tmdbId}?${params.toString()}`
+  );
+  if (!res.ok) return null;
+  const r = (await res.json()) as {
+    id?: number;
+    title?: string;
+    name?: string;
+    release_date?: string;
+    first_air_date?: string;
+    poster_path?: string | null;
+    genres?: Array<{ id?: number; name?: string }>;
+    vote_average?: number;
+    overview?: string;
+  };
+  if (typeof r.id !== 'number' && !r.title && !r.name) return null;
+  return {
+    title: r.title || r.name || '',
+    year: posterYearOf(r.release_date || r.first_air_date),
+    poster: r.poster_path ? `https://image.tmdb.org/t/p/w500${r.poster_path}` : '',
+    tmdbId: typeof r.id === 'number' ? r.id : tmdbId,
+    voteAverage: typeof r.vote_average === 'number' ? r.vote_average : undefined,
+    releaseDate: String(r.release_date || r.first_air_date || ''),
+    genreNames: Array.isArray(r.genres)
+      ? r.genres.map((g) => g?.name).filter((n): n is string => !!n)
+      : undefined,
+    overview: String(r.overview || ''),
+  };
+}
+
 /** Nomes dos géneros TMDB em pt-BR (em cache 24 h) — para a pesquisa de posters. */
 const POSTER_GENRE_TTL_MS = 24 * 60 * 60 * 1000;
 const posterGenreCache = new Map<
@@ -275,12 +322,18 @@ export default async function handler(req: any, res: any): Promise<void> {
   const yearRaw = String(req.query?.year || '').trim();
   const year = /^\d{4}$/.test(yearRaw) ? yearRaw : '';
   const kind: PosterKind = req.query?.kind === 'tv' ? 'tv' : 'movie';
-  if (!title) {
+  // Procura direta por id do TMDB (vem do fichas.txt — casamento exato,
+  // sem depender da pesquisa por título). Sem id nem título, falta tudo.
+  const tmdbIdRaw = String(req.query?.tmdbId || '').trim();
+  const tmdbId = /^\d+$/.test(tmdbIdRaw) ? Number(tmdbIdRaw) : null;
+  if (!title && !tmdbId) {
     res.status(400).json({ poster: null, source: null, error: 'Falta o título.' });
     return;
   }
 
-  const cacheKey = `${kind}|${normalizePosterTitle(title)}|${year}`;
+  const cacheKey = tmdbId
+    ? `id|${kind}|${tmdbId}`
+    : `${kind}|${normalizePosterTitle(title)}|${year}`;
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
     res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -299,7 +352,15 @@ export default async function handler(req: any, res: any): Promise<void> {
   let found: PosterCandidate | null = null;
   let source: string | null = null;
   const tmdbKey = String(process.env.TMDB_API_KEY || '').trim();
-  if (tmdbKey) {
+  if (tmdbId && tmdbKey) {
+    try {
+      found = await fetchTmdbById(kind, tmdbId, tmdbKey);
+      if (found) source = 'tmdb';
+    } catch {
+      found = null;
+    }
+  }
+  if (!found && tmdbKey) {
     try {
       found = await fetchTmdbPoster(title, year, kind, tmdbKey);
       if (found) source = 'tmdb';
@@ -324,14 +385,19 @@ export default async function handler(req: any, res: any): Promise<void> {
     }
   }
 
-  const poster = found ? found.poster : null;
-  // Géneros em português (só do TMDB, que já traz os ids).
+  const poster = found?.poster || null;
+  // Géneros em português: no detalhe por id já vêm com nomes; na
+  // pesquisa vêm os ids e resolve-se a lista de géneros.
   let genres: string[] | undefined;
-  if (found && source === 'tmdb' && (found.genreIds || []).length) {
-    const names = await tmdbGenreNames(kind, tmdbKey);
-    genres = (found.genreIds || [])
-      .map((id) => names.get(id))
-      .filter((n): n is string => !!n);
+  if (found && source === 'tmdb') {
+    if ((found.genreNames || []).length) {
+      genres = found.genreNames;
+    } else if ((found.genreIds || []).length) {
+      const names = await tmdbGenreNames(kind, tmdbKey);
+      genres = (found.genreIds || [])
+        .map((id) => names.get(id))
+        .filter((n): n is string => !!n);
+    }
   }
   if (cache.size >= MAX_CACHE_ENTRIES) {
     const first = cache.keys().next();

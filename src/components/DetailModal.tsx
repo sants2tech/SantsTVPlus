@@ -5,10 +5,11 @@
 // ---------------------------------------------------------------------------
 
 import React, { useEffect, useState } from 'react';
-import { Ban, Check, Play, Plus, X } from 'lucide-react';
+import { Ban, Check, Play, Plus, RotateCcw, X } from 'lucide-react';
 import type { MediaItem, MediaKind, SantsTVEpisode } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
-import { useEnrichedItems } from '../utils/posterCache';
+import { fetchPosterMetaById, useEnrichedItems, type TmdbMeta } from '../utils/posterCache';
+import { episodeLabel, formatResumeTime, type SeriesResume } from '../utils/seriesResume';
 import {
   certificationBadgeClass,
   certificationLabel,
@@ -31,7 +32,18 @@ export interface DetailModalProps {
   onLoadEpisodes?: (item: MediaItem) => void;
   /** Abrir a lista de addons (botão "Adicionar addon Stremio"). */
   onAddStremioAddon?: () => void;
-  onPlay: (item: MediaItem, view: MediaKind, episode?: SantsTVEpisode) => void;
+  /** Onde a série parou (temporada, episódio e segundo exato) — null quando nunca vista. */
+  seriesResume?: SeriesResume | null;
+  /** Reproduzir a série do início (T1 E1, segundo 0), ignorando o retomar. */
+  onPlayFromStart?: (item: MediaItem, view: MediaKind) => void;
+  /** Resolver o id do TMDB de um título no fichas.txt (para a sinopse por id). */
+  resolveTmdbId?: (item: MediaItem) => Promise<string | null>;
+  onPlay: (
+    item: MediaItem,
+    view: MediaKind,
+    episode?: SantsTVEpisode,
+    options?: { fromStart?: boolean; startAt?: number }
+  ) => void;
   onOpenItem: (item: MediaItem, view: MediaKind) => void;
   onToggleFavorite: (item: MediaItem, view: MediaKind) => void;
   onToggleBlock?: (item: MediaItem, view: MediaKind) => void;
@@ -49,6 +61,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   noEpisodesHint,
   onLoadEpisodes,
   onAddStremioAddon,
+  seriesResume,
+  onPlayFromStart,
+  resolveTmdbId,
   onPlay,
   onOpenItem,
   onToggleFavorite,
@@ -56,6 +71,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onClose,
 }) => {
   const [season, setSeason] = useState<string | null>(null);
+  // Sinopse por id do TMDB: quando o enriquecimento (por título) não
+  // trouxe sinopse nenhuma, pede-se a meta direta por id — o id vem do
+  // item ou do fichas.txt. Sem id nem sinopse, mostra-se o estado
+  // honesto "Sinopse não disponível" — nunca se inventa uma sinopse.
+  const [idMeta, setIdMeta] = useState<TmdbMeta | null>(null);
+  const [synopsisLoading, setSynopsisLoading] = useState(false);
+  const [synopsisUnavailable, setSynopsisUnavailable] = useState(false);
   // Poster do item + relacionados (só estes, via /api/poster). Sem poster,
   // mantém-se o cartão "Sem imagem".
   const enriched = useEnrichedItems([item, ...related], view);
@@ -75,6 +97,46 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const summary = String(
     enrichedItem.plot || enrichedItem.description || enrichedItem.overview || ''
   ).trim();
+  const displaySummary = summary || (idMeta?.overview || '').trim();
+  const resume = view === 'series' ? seriesResume || null : null;
+
+  useEffect(() => {
+    setIdMeta(null);
+    if (view === 'canais') return;
+    if (summary) return;
+    let cancelled = false;
+    setSynopsisLoading(true);
+    setSynopsisUnavailable(false);
+    void (async () => {
+      const id =
+        enrichedItem._tmdbId ??
+        (resolveTmdbId
+          ? Number((await resolveTmdbId(enrichedItem).catch(() => null)) || '') || undefined
+          : undefined);
+      if (!id) {
+        if (!cancelled) {
+          setSynopsisLoading(false);
+          setSynopsisUnavailable(true);
+        }
+        return;
+      }
+      const meta = await fetchPosterMetaById(
+        id,
+        view === 'series' ? 'tv' : 'movie',
+        title,
+        year
+      ).catch(() => null);
+      if (cancelled) return;
+      setSynopsisLoading(false);
+      if (meta?.overview) setIdMeta(meta);
+      else setSynopsisUnavailable(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item, view, summary, enrichedItem._tmdbId, title, year, resolveTmdbId]);
+
   const seasons = episodes ? Object.keys(episodes).sort((a, b) => Number(a) - Number(b)) : [];
   const activeSeason = season || seasons[0];
   const seasonEpisodes = activeSeason && episodes ? episodes[activeSeason] || [] : [];
@@ -117,7 +179,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </span>
               )}
             </div>
-            {summary && <p className="text-sm text-[#F4F7FF]/85 mt-3 leading-relaxed">{summary}</p>}
+            {displaySummary ? (
+              <p className="text-sm text-[#F4F7FF]/85 mt-3 leading-relaxed">{displaySummary}</p>
+            ) : synopsisLoading ? (
+              <p className="text-sm text-[#8E9BB8] mt-3">A carregar sinopse…</p>
+            ) : synopsisUnavailable && view !== 'canais' ? (
+              <p className="text-sm text-[#8E9BB8] mt-3">Sinopse não disponível para este título.</p>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -126,8 +194,22 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               onClick={() => onPlay(enrichedItem, view)}
               className="px-5 py-2.5 rounded-xl bg-[#286BFF] hover:bg-[#3B7BFF] text-white text-sm font-bold flex items-center gap-2 cursor-pointer"
             >
-              <Play className="w-4 h-4" /> {view === 'canais' ? 'Assistir ao vivo' : 'Reproduzir'}
+              <Play className="w-4 h-4" />{' '}
+              {view === 'canais'
+                ? 'Assistir ao vivo'
+                : resume
+                  ? `Continuar · ${episodeLabel({ season: resume.season, episode: resume.episode })} · ${formatResumeTime(resume.time)}`
+                  : 'Reproduzir'}
             </button>
+            {resume && onPlayFromStart && (
+              <button
+                type="button"
+                onClick={() => onPlayFromStart(enrichedItem, view)}
+                className="px-4 py-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" /> Do início
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onToggleFavorite(enrichedItem, view)}
@@ -198,23 +280,37 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               )}
               {seasonEpisodes.length > 0 && (
                 <ul className="space-y-2">
-                  {seasonEpisodes.map((ep) => (
-                    <li key={`${ep.season}-${ep.episode}`}>
-                      <button
-                        type="button"
-                        onClick={() => onPlay(enrichedItem, view, ep)}
-                        className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#17213B] hover:bg-[#286BFF]/25 text-left cursor-pointer"
-                      >
-                        <span className="text-sm font-semibold text-white">
-                          Episódio {ep.episode}
-                          <span className="block text-xs font-normal text-[#8E9BB8]">
-                            {(ep.sources || []).length} fonte(s)
+                  {seasonEpisodes.map((ep) => {
+                    const isResumedEp =
+                      !!resume && ep.season === resume.season && ep.episode === resume.episode;
+                    return (
+                      <li key={`${ep.season}-${ep.episode}`}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPlay(
+                              enrichedItem,
+                              view,
+                              ep,
+                              // Tocar o episódio onde parou: o retomar
+                              // guardado vale para este episódio.
+                              isResumedEp ? { startAt: resume.time } : undefined
+                            )
+                          }
+                          className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#17213B] hover:bg-[#286BFF]/25 text-left cursor-pointer"
+                        >
+                          <span className="text-sm font-semibold text-white">
+                            Episódio {ep.episode}
+                            <span className="block text-xs font-normal text-[#8E9BB8]">
+                              {(ep.sources || []).length} fonte(s)
+                              {isResumedEp ? ` · Parou em ${formatResumeTime(resume.time)}` : ''}
+                            </span>
                           </span>
-                        </span>
-                        <Play className="w-4 h-4 text-white shrink-0" />
-                      </button>
-                    </li>
-                  ))}
+                          <Play className="w-4 h-4 text-white shrink-0" />
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

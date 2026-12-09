@@ -150,6 +150,23 @@ export interface PlayerModalProps {
   closeOverlayRequest?: number;
   onProgress?: (seconds: number, duration: number) => void;
   onEnded?: () => void;
+  /** Retomar no segundo exato (séries): o vídeo salta para aqui ao carregar. */
+  startAt?: number;
+  /**
+   * Próximo episódio (séries): o episódio acabou e o seguinte começa em
+   * `secondsLeft` segundos, salvo cancelamento. Null = sem contagem.
+   */
+  nextUp?: {
+    label: string;
+    secondsLeft: number;
+    onPlayNow: () => void;
+    onCancel: () => void;
+  } | null;
+  /**
+   * Fim da série: o episódio acabado era o último. Null = ainda há
+   * episódios. O cartão oferece ver do início ou fechar.
+   */
+  seriesEnded?: { onReplayFromStart: () => void } | null;
   /**
    * Áudio silencioso: o vídeo anda mas nenhuma faixa de áudio produz
    * som (ex.: faixa predefinida AC-3, que o navegador não descodifica).
@@ -181,6 +198,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   closeOverlayRequest,
   onProgress,
   onEnded,
+  startAt,
+  nextUp,
+  seriesEnded,
   onSilentAudio,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1153,9 +1173,37 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     []
   );
 
+  // Retomar no segundo exato (séries): aplica-se uma só vez, quando a
+  // duração já é conhecida (metadados ou primeiro timeupdate). Não se
+  // mexe no tempo se o utilizador já procurou, nem se o retomar cai nos
+  // últimos 10 s (aí começa do início — senão acabava logo).
+  const startAtRef = useRef(startAt ?? 0);
+  const startAtAppliedRef = useRef(false);
+  useEffect(() => {
+    startAtRef.current = startAt ?? 0;
+    startAtAppliedRef.current = false;
+  }, [startAt]);
+
+  const applyStartAt = useCallback(() => {
+    const video = videoRef.current;
+    const target = startAtRef.current;
+    if (!video || startAtAppliedRef.current || !target || target <= 0) return;
+    if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+    if (target >= video.duration - 10) return;
+    if (video.currentTime > 1) return;
+    try {
+      video.currentTime = Math.min(target, video.duration - 1);
+      startAtAppliedRef.current = true;
+    } catch {
+      // Alguns streams não deixam procurar antes de carregar: o próximo
+      // timeupdate volta a tentar.
+    }
+  }, []);
+
   const onTimeUpdate = () => {
     const video = videoRef.current;
     if (!video) return;
+    applyStartAt();
     setCurrentTime(video.currentTime);
     setDuration(video.duration || 0);
     if (video.currentTime > 0.5) {
@@ -1216,7 +1264,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         autoPlay
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
-        onLoadedMetadata={() => refreshTracks()}
+        onLoadedMetadata={() => {
+          refreshTracks();
+          applyStartAt();
+        }}
         onTimeUpdate={onTimeUpdate}
         onEnded={() => onEnded?.()}
         onError={() => {
@@ -1274,6 +1325,66 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         <div className="absolute bottom-24 inset-x-0 z-20 flex justify-center pointer-events-none">
           <div className="text-sm text-white/90 bg-black/60 px-4 py-2 rounded-full">
             Som desligado — toque no vídeo para ativar o som
+          </div>
+        </div>
+      )}
+
+      {/* Próximo episódio (séries): contagem decrescente com cancelar.
+          O vídeo já acabou (último fotograma); nada fica preso — o
+          utilizador pode ver já, cancelar, ou deixar a contagem acabar. */}
+      {nextUp && !seriesEnded && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 px-6">
+          <div className="w-full max-w-md rounded-2xl bg-[#11182A] border border-white/10 p-6 text-center space-y-3">
+            <p className="text-xs font-bold tracking-widest text-[#16D9C0]">A SEGUIR</p>
+            <p className="font-display text-xl font-extrabold text-white">{nextUp.label}</p>
+            <p className="text-sm text-[#8E9BB8]">
+              Próximo episódio em {nextUp.secondsLeft} segundo{nextUp.secondsLeft === 1 ? '' : 's'}
+            </p>
+            <div className="flex gap-2 justify-center pt-1">
+              <button
+                type="button"
+                onClick={nextUp.onPlayNow}
+                className="px-5 py-2.5 rounded-xl bg-[#286BFF] hover:bg-[#3B7BFF] text-white text-sm font-bold cursor-pointer"
+              >
+                Reproduzir agora
+              </button>
+              <button
+                type="button"
+                onClick={nextUp.onCancel}
+                className="px-5 py-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white text-sm font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fim da série: o episódio acabado era o último. Não há loop nem
+          erro — ver do início ou fechar. */}
+      {seriesEnded && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 px-6">
+          <div className="w-full max-w-md rounded-2xl bg-[#11182A] border border-white/10 p-6 text-center space-y-3">
+            <p className="text-xs font-bold tracking-widest text-[#16D9C0]">FIM DA SÉRIE</p>
+            <p className="font-display text-xl font-extrabold text-white">
+              Você assistiu ao último episódio.
+            </p>
+            <div className="flex gap-2 justify-center pt-1">
+              <button
+                type="button"
+                onClick={seriesEnded.onReplayFromStart}
+                className="px-5 py-2.5 rounded-xl bg-[#286BFF] hover:bg-[#3B7BFF] text-white text-sm font-bold cursor-pointer"
+              >
+                Assistir do início
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white text-sm font-semibold cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
           </div>
         </div>
       )}

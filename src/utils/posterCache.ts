@@ -1,9 +1,14 @@
 // ---------------------------------------------------------------------------
 // SantsTV+ — cache e enriquecimento de posters (filmes/séries)
-// Os shards VOD não trazem poster nenhum; o poster vem de /api/poster
-// (TMDB com chave, senão iTunes p/ filmes e TVMaze p/ séries). Quando o
-// TMDB casa, a mesma resposta traz os metadados (nota, géneros em pt-BR,
-// data de lançamento, sinopse, id TMDB) — sem pedido extra.
+// Os shards VOD não trazem poster nenhum. O poster vem, por ordem:
+//   1) do `fichas.txt` do catálogo (pôster TMDB + id, local, sem gastar
+//      o limite do TMDB — cobre ~90% dos títulos Saimo amostrados);
+//   2) do /api/poster (TMDB com chave, senão iTunes p/ filmes e TVMaze
+//      p/ séries). Quando o TMDB casa, a mesma resposta traz os
+//      metadados (nota, géneros em pt-BR, data de lançamento, sinopse,
+//      id TMDB) — sem pedido extra. A sinopse também se pode pedir
+//      direta por id do TMDB (fetchPosterMetaById), para títulos que
+//      têm imagem mas ainda não têm sinopse.
 //
 // Regras:
 //  - Só se procura o poster dos itens que estão mesmo no ecrã (a página
@@ -28,6 +33,8 @@ import { useEffect, useMemo, useState } from 'react';
 import type { MediaItem, MediaKind } from '../types/media';
 import { itemImg, itemName } from './catalog';
 import { fetchCertification, getCachedCertification } from './tmdbCatalog';
+import { DEFAULT_SANTSTV_VOD_URL } from './santstvParser';
+import { fetchFichasEntry } from '../services/streamingApi';
 
 export type PosterKind = 'movie' | 'tv';
 
@@ -318,10 +325,6 @@ export async function fetchPosterMeta(
         typeof data?.poster === 'string' && /^https:\/\//i.test(data.poster)
           ? data.poster
           : null;
-      if (!poster) {
-        negativeCache.add(key);
-        return null;
-      }
       const meta: TmdbMeta = {
         poster,
         tmdbId: typeof data?.tmdbId === 'number' ? data.tmdbId : undefined,
@@ -332,6 +335,13 @@ export async function fetchPosterMeta(
           : undefined,
         overview: typeof data?.overview === 'string' ? data.overview : undefined,
       };
+      // Sem poster mas com id/sinopse do TMDB, a meta continua a valer:
+      // a sinopse não se deita fora só porque falta o poster. Só quando
+      // não há poster, nem id, nem sinopse é que não há nada para guardar.
+      if (!poster && !meta.tmdbId && !meta.overview) {
+        negativeCache.add(key);
+        return null;
+      }
       memoryCache.set(key, meta);
       if (memoryCache.size > MAX_LS_ENTRIES) {
         const first = memoryCache.keys().next();
@@ -360,6 +370,179 @@ export async function fetchPoster(
 ): Promise<string | null> {
   const meta = await fetchPosterMeta(title, year, kind);
   return meta?.poster || null;
+}
+
+/** Resultado do fichas.txt para um título: pôster + id do TMDB. */
+export interface FichasPosterResult {
+  poster: string;
+  tmdbId?: number;
+}
+
+type FichasPosterResolver = (
+  title: string,
+  year: string
+) => Promise<FichasPosterResult | null>;
+
+/**
+ * Resolvedor de pôsteres do fichas.txt. Por omissão usa a base VOD
+ * padrão (o catálogo Saimo); o App regista-o de novo com a base VOD
+ * ativa quando o utilizador muda a fonte da lista. Os testes registam
+ * um resolvedor falso.
+ */
+let fichasPosterResolver: FichasPosterResolver | null = async (
+  title: string,
+  year: string
+) => {
+  const entry = await fetchFichasEntry(DEFAULT_SANTSTV_VOD_URL, title, year).catch(
+    () => null
+  );
+  if (!entry || !entry.poster) return null;
+  return { poster: entry.poster, tmdbId: Number(entry.id) || undefined };
+};
+
+export function registerFichasPosterResolver(fn: FichasPosterResolver | null): void {
+  fichasPosterResolver = fn;
+  // Os componentes subscritos voltam a tentar o enriquecimento — um
+  // resolvedor registado tarde (base VOD personalizada) não fica sem
+  // efeito para os itens já no ecrã.
+  notify();
+}
+
+const fichasInflight = new Map<string, Promise<TmdbMeta | null>>();
+const fichasNegative = new Set<string>();
+
+/**
+ * Pôster de um título no fichas.txt (local, sem gastar o limite do
+ * TMDB). Guarda-se como meta normal (pôster + id) para os cartões e o
+ * detalhe a aproveitarem; sem pôster no fichas, devolve null e o
+ * /api/poster é tentado a seguir.
+ */
+export async function fetchFichasPosterMeta(
+  title: string,
+  year: string | number | undefined,
+  kind: PosterKind
+): Promise<TmdbMeta | null> {
+  const key = posterCacheKey(title, year, kind);
+  const cached = memoryCache.get(key);
+  if (cached) return cached;
+  if (fichasNegative.has(key)) return null;
+  const existing = fichasInflight.get(key);
+  if (existing) return existing;
+  const promise = (async (): Promise<TmdbMeta | null> => {
+    try {
+      if (!fichasPosterResolver) return null;
+      const result = await fichasPosterResolver(title, String(year || '').slice(0, 4));
+      if (!result || !/^https:\/\//i.test(result.poster)) {
+        fichasNegative.add(key);
+        return null;
+      }
+      const meta: TmdbMeta = { poster: result.poster, tmdbId: result.tmdbId };
+      memoryCache.set(key, meta);
+      if (memoryCache.size > MAX_LS_ENTRIES) {
+        const first = memoryCache.keys().next();
+        if (!first.done) memoryCache.delete(first.value);
+      }
+      saveLocalStorage();
+      return meta;
+    } catch {
+      fichasNegative.add(key);
+      return null;
+    } finally {
+      fichasInflight.delete(key);
+      notify();
+    }
+  })();
+  fichasInflight.set(key, promise);
+  return promise;
+}
+
+/**
+ * Metadados diretos por id do TMDB (o id vem do fichas.txt ou de um
+ * poster já em cache): GET /api/poster?tmdbId=... — casamento exato, sem
+ * pesquisa por título. Guarda-se sob a chave do título quando o título
+ * é conhecido, para os cartões e o detalhe a aproveitarem.
+ */
+const idInflight = new Map<string, Promise<TmdbMeta | null>>();
+
+export async function fetchPosterMetaById(
+  tmdbId: number,
+  kind: PosterKind,
+  title?: string,
+  year?: string | number | undefined
+): Promise<TmdbMeta | null> {
+  const idKey = `id|${kind}|${tmdbId}`;
+  const cached = memoryCache.get(idKey);
+  if (cached) return cached;
+  const existing = idInflight.get(idKey);
+  if (existing) return existing;
+  const promise = (async (): Promise<TmdbMeta | null> => {
+    try {
+      const params = new URLSearchParams({ tmdbId: String(tmdbId), kind });
+      const res = await fetch(`/api/poster?${params.toString()}`, {
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        poster?: unknown;
+        tmdbId?: unknown;
+        voteAverage?: unknown;
+        releaseDate?: unknown;
+        genres?: unknown;
+        overview?: unknown;
+      };
+      const poster =
+        typeof data?.poster === 'string' && /^https:\/\//i.test(data.poster)
+          ? data.poster
+          : null;
+      const meta: TmdbMeta = {
+        poster,
+        tmdbId: typeof data?.tmdbId === 'number' ? data.tmdbId : tmdbId,
+        voteAverage: typeof data?.voteAverage === 'number' ? data.voteAverage : undefined,
+        releaseDate: typeof data?.releaseDate === 'string' ? data.releaseDate : undefined,
+        genres: Array.isArray(data?.genres)
+          ? (data.genres as unknown[]).filter((g): g is string => typeof g === 'string')
+          : undefined,
+        overview: typeof data?.overview === 'string' ? data.overview : undefined,
+      };
+      if (!poster && !meta.overview) return null;
+      memoryCache.set(idKey, meta);
+      if (title) {
+        const titleKey = posterCacheKey(title, year, kind);
+        if (!memoryCache.has(titleKey)) memoryCache.set(titleKey, meta);
+      }
+      if (memoryCache.size > MAX_LS_ENTRIES) {
+        const first = memoryCache.keys().next();
+        if (!first.done) memoryCache.delete(first.value);
+      }
+      saveLocalStorage();
+      return meta;
+    } catch {
+      return null;
+    } finally {
+      idInflight.delete(idKey);
+      notify();
+    }
+  })();
+  idInflight.set(idKey, promise);
+  return promise;
+}
+
+/**
+ * Enriquecimento de um título: primeiro o pôster do fichas.txt (local,
+ * sem gastar o limite do TMDB), depois o /api/poster. Devolve null só
+ * quando nenhum dos dois tem nada — aí fica o cartão de título.
+ */
+export async function fetchEnrichmentMeta(
+  title: string,
+  year: string | number | undefined,
+  kind: PosterKind
+): Promise<TmdbMeta | null> {
+  const key = posterCacheKey(title, year, kind);
+  const cached = memoryCache.get(key);
+  if (cached) return cached;
+  const viaFichas = await fetchFichasPosterMeta(title, year, kind);
+  if (viaFichas) return viaFichas;
+  return fetchPosterMeta(title, year, kind);
 }
 
 function attachMeta(item: MediaItem, kind: MediaKind): MediaItem {
@@ -415,7 +598,9 @@ export function useEnrichedItems<T extends MediaItem>(items: T[], kind: MediaKin
       if (!itemImg(item)) {
         if (!memoryCache.has(key) && !negativeCache.has(key) && !requested.has(key)) {
           requested.add(key);
-          void fetchPosterMeta(title, itemYear(item), pkind).catch(() => undefined);
+          // Fichas primeiro (pôster local, sem gastar o TMDB), depois o
+          // /api/poster — ver fetchEnrichmentMeta.
+          void fetchEnrichmentMeta(title, itemYear(item), pkind).catch(() => undefined);
         }
       }
       // Classificação (lazy, só com id TMDB conhecido).

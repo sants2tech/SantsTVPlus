@@ -429,13 +429,29 @@ async function fetchSeriesPartText(
 }
 
 /**
- * Id do TMDB de um título no `fichas.txt` do catálogo (linhas
- * `f|s \t título \t id \t pôster \t gêneros`), igual a `buscarNoCatalogo`
- * do Saimo: o título é normalizado (sem acentos, só alfanuméricos) e o
- * ano entre parênteses no título é ignorado no casamento. O ficheiro é
- * lido uma vez por base e fica em memória.
+ * Entrada do `fichas.txt` do catálogo (linhas `f|s \t título \t id
+ * \t pôster \t gêneros`), igual a `buscarNoCatalogo` do Saimo: o título
+ * é normalizado (sem acentos, só alfanuméricos) e o ano entre
+ * parênteses no título é ignorado no casamento. O ficheiro é lido uma
+ * vez por base e fica em memória. O pôster é um caminho TMDB
+ * (`/abc.jpg`); a base vem da linha `capa:` do próprio ficheiro
+ * (`https://image.tmdb.org/t/p/w342`).
  */
-const fichasCache = new Map<string, Promise<Map<string, Array<{ id: string; year: string }>> | null>>();
+export interface FichasEntry {
+  id: string;
+  year: string;
+  /** Caminho do pôster TMDB (`/abc.jpg`) ou '' quando não há. */
+  posterPath: string;
+}
+
+interface FichasData {
+  map: Map<string, FichasEntry[]>;
+  posterBase: string;
+}
+
+const DEFAULT_FICHAS_POSTER_BASE = 'https://image.tmdb.org/t/p/w342';
+
+const fichasCache = new Map<string, Promise<FichasData | null>>();
 
 function normalizeFichasTitle(title: string): string {
   return String(title || '')
@@ -450,19 +466,20 @@ function fichasYear(title: string): string {
   return String(title || '').match(/\((\d{4})\)\s*$/)?.[1] || '';
 }
 
-export async function fetchTmdbIdFromFichas(
-  vodBase: string,
-  title: string,
-  year?: string | number | null
-): Promise<string | null> {
-  const base = normalizeSantsTVBaseUrl(vodBase, DEFAULT_SANTSTV_VOD_URL);
+async function loadFichas(base: string): Promise<FichasData | null> {
   let cached = fichasCache.get(base);
   if (!cached) {
     cached = (async () => {
       try {
         const text = await fetchText(cacheBusted(`${base}fichas.txt`));
-        const map = new Map<string, Array<{ id: string; year: string }>>();
+        const map = new Map<string, FichasEntry[]>();
+        let posterBase = DEFAULT_FICHAS_POSTER_BASE;
         for (const line of text.split('\n')) {
+          if (line.startsWith('capa:')) {
+            const b = line.slice('capa:'.length).trim().replace(/\/+$/, '');
+            if (/^https:\/\//i.test(b)) posterBase = b;
+            continue;
+          }
           const p = line.split('\t');
           if (p.length < 3) continue;
           const kind = (p[0] || '').trim();
@@ -473,25 +490,67 @@ export async function fetchTmdbIdFromFichas(
           const key = normalizeFichasTitle(t);
           if (!key) continue;
           const list = map.get(key) || [];
-          list.push({ id, year: fichasYear(t) });
+          list.push({ id, year: fichasYear(t), posterPath: (p[3] || '').trim() });
           map.set(key, list);
         }
-        return map;
+        return { map, posterBase };
       } catch {
         return null;
       }
     })();
     fichasCache.set(base, cached);
   }
-  const map = await cached;
-  if (!map) return null;
-  const candidates = map.get(normalizeFichasTitle(title)) || [];
+  return cached;
+}
+
+function pickFichasEntry(
+  data: FichasData,
+  title: string,
+  year?: string | number | null
+): FichasEntry | null {
+  const candidates = data.map.get(normalizeFichasTitle(title)) || [];
   if (!candidates.length) return null;
   const wantedYear = String(year || '').trim();
   return (
-    candidates.find((c) => wantedYear && c.year === wantedYear)?.id ||
-    candidates[0].id
+    candidates.find((c) => wantedYear && c.year === wantedYear) || candidates[0]
   );
+}
+
+/** Id do TMDB de um título no `fichas.txt` do catálogo. */
+export async function fetchTmdbIdFromFichas(
+  vodBase: string,
+  title: string,
+  year?: string | number | null
+): Promise<string | null> {
+  const base = normalizeSantsTVBaseUrl(vodBase, DEFAULT_SANTSTV_VOD_URL);
+  const data = await loadFichas(base);
+  if (!data) return null;
+  return pickFichasEntry(data, title, year)?.id || null;
+}
+
+/**
+ * Entrada completa do `fichas.txt` para um título: id do TMDB e pôster
+ * (URL completa `https://image.tmdb.org/t/p/w342/...` ou null quando o
+ * catálogo não traz pôster). É a fonte de capas mais barata que existe
+ * para os títulos Saimo — local, sem gastar o limite do TMDB — e cobre
+ * ~90% dos títulos amostrados (o resto cai no /api/poster).
+ */
+export async function fetchFichasEntry(
+  vodBase: string,
+  title: string,
+  year?: string | number | null
+): Promise<{ id: string; year: string; poster: string | null } | null> {
+  const base = normalizeSantsTVBaseUrl(vodBase, DEFAULT_SANTSTV_VOD_URL);
+  const data = await loadFichas(base);
+  if (!data) return null;
+  const entry = pickFichasEntry(data, title, year);
+  if (!entry) return null;
+  const path = entry.posterPath;
+  return {
+    id: entry.id,
+    year: entry.year,
+    poster: path ? `${data.posterBase}${path.startsWith('/') ? path : `/${path}`}` : null,
+  };
 }
 
 /**
