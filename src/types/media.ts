@@ -101,6 +101,8 @@ export interface MediaItem {
   santstv_sources?: StreamSource[];
   /** Parte da série SantsTV (0 = parte única / primeira). */
   santstv_part?: number;
+  /** Letra do shard SantsTV de onde o item veio ('#' quando o título não começa por letra). */
+  santstv_shard?: string;
   /** Slug usado para casar o canal com o guia EPG. */
   epg_slug?: string;
   addon_id?: string;

@@ -337,6 +337,28 @@ function categoryIdsFor(
   return ids;
 }
 
+/**
+ * Letra do shard do catálogo a que um título pertence — a mesma regra
+ * do `indice.txt`: a primeira letra do título, sem acentos (É→E,
+ * Á→A), em maiúsculas; quando o título não começa por letra
+ * (ex.: `(Des)encanto`, `#Amor`, `.hack`, `100 Code`, `07 Ghost`),
+ * o catálogo mete-o no shard `#`. Verificado nos ficheiros reais:
+ * `series-#.txt` não tem nenhuma linha a começar por letra (nem
+ * acentuada) e `series-E.txt` traz 16 títulos a começar por É/È/Ê.
+ * O código antigo usava o primeiro carácter cru (`(` → `%28`) e pedia
+ * `series-%28-0.txt` (404) para `(Des)encanto`, por isso nenhuma série
+ * do shard `#` mostrava episódios.
+ */
+export function santstvShardLetterForTitle(name: string): string {
+  const first = String(name || '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .charAt(0)
+    .toUpperCase();
+  return /^[A-Z]$/.test(first) ? first : '#';
+}
+
 export function parseSantsTVFilmesShard(
   text: string,
   baseMap: Map<string, string>,
@@ -389,6 +411,7 @@ export function parseSantsTVFilmesShard(
       category_id: categoryIds[0],
       category_name: tags?.[0] || 'Filmes',
       santstv_sources: ranked,
+      santstv_shard: letter,
       _view: 'filmes',
     });
   }
@@ -424,6 +447,7 @@ export function parseSantsTVSeriesShard(
       category_id: categoryIds[0],
       category_name: tags?.[0] || 'Séries',
       santstv_part: part,
+      santstv_shard: letter,
       _view: 'series',
     });
   }

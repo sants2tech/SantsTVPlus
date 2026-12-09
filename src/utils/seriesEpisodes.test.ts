@@ -282,3 +282,103 @@ test('fetchSantsTVSeriesEpisodesFor: o indice fica em memória — segunda séri
     restore();
   }
 });
+
+// --- Regressão do shard `#`: séries sem letra inicial ----------------------
+// `(Des)encanto` vive em `series-#.txt` (linha real: `(Des)encanto\t2018
+// \t0\t50`) e os episódios vivem em `series-#-0.txt`. O código antigo
+// calculava a letra a partir do primeiro carácter cru (`(`) e pedia
+// `series-%28-0.txt` (404) — por isso TODAS as séries do shard `#`
+// (`#Amor`, `(fdp)`, `.hack`, `100 Code`, …) mostravam "Nenhum episódio
+// encontrado". Fixture real de series-#-0.txt (linhas 17–20).
+const PART_HASH_0 = [
+  '@(Des)encanto\t2018',
+  '1\t1\tdub\t19:73021/1/1,http://dbonline.tech-cdn.top:80/series/ke-vin-0928392083/PZjF6XATTZ/131202.mp4',
+  '1\t2\tdub\t19:73021/1/2,http://dbonline.tech-cdn.top:80/series/ke-vin-0928392083/PZjF6XATTZ/131203.mp4',
+  '1\t3\tdub\t19:73021/1/3,http://dbonline.tech-cdn.top:80/series/ke-vin-0928392083/PZjF6XATTZ/131204.mp4',
+].join('\n');
+
+const desencantoItem = (over: Partial<MediaItem> = {}): MediaItem => ({
+  id: 'santstv-serie:des-encanto-2018-p0',
+  stream_id: 'santstv-serie:des-encanto-2018-p0',
+  name: '(Des)encanto',
+  year: '2018',
+  stream_type: 'series',
+  santstv_part: 0,
+  ...over,
+});
+
+test('fetchSantsTVSeriesEpisodesFor: (Des)encanto resolve episódios no shard # (letra calculada)', async () => {
+  const { requested, restore } = mockFetchCounting({
+    'indice.txt': INDICE,
+    'series-%23-0.txt': PART_HASH_0,
+    'fichas.txt': FICHAS,
+  });
+  try {
+    // Sem `santstv_shard` guardada: a letra vem da regra do catálogo.
+    const eps = await fetchSantsTVSeriesEpisodesFor(desencantoItem(), 'https://vod9.test/');
+    assert.equal(
+      requested.some((u) => u.includes('series-%23-0.txt')),
+      true
+    );
+    assert.equal(
+      requested.some((u) => u.includes('series-%28-0.txt')),
+      false
+    );
+    assert.equal(Object.keys(eps).length, 1);
+    assert.equal(eps['1'].length, 3);
+    assert.equal(eps['1'][0].episode, '1');
+    assert.equal(
+      eps['1'][0].sources?.[0].url,
+      'https://nixplay.lat/series/saimo-vods/221097/73021/1/1.mp4'
+    );
+  } finally {
+    restore();
+  }
+});
+
+test('fetchSantsTVSeriesEpisodesFor: (Des)encanto resolve episódios no shard # (letra guardada no item)', async () => {
+  const { requested, restore } = mockFetchCounting({
+    'indice.txt': INDICE,
+    'series-%23-0.txt': PART_HASH_0,
+    'fichas.txt': FICHAS,
+  });
+  try {
+    const eps = await fetchSantsTVSeriesEpisodesFor(
+      desencantoItem({ santstv_shard: '#' }),
+      'https://vod10.test/'
+    );
+    assert.equal(requested.some((u) => u.includes('series-%23-0.txt')), true);
+    assert.equal(eps['1'].length, 3);
+    assert.equal(eps['1'][2].episode, '3');
+  } finally {
+    restore();
+  }
+});
+
+// Fatia real de series-B-4.txt: Breaking Bad continua a resolver (letra B, pedaço 4).
+const PART_B4 = [
+  '@Breaking Bad\t2008',
+  '1\t1\tdub\t19:1396/1/1',
+  '1\t2\tdub\t19:1396/1/2',
+].join('\n');
+
+test('fetchSantsTVSeriesEpisodesFor: Breaking Bad resolve episódios no shard B, pedaço 4', async () => {
+  const restore = mockFetchFor({
+    'indice.txt': INDICE,
+    'series-B-4.txt': PART_B4,
+    'fichas.txt': FICHAS,
+  });
+  try {
+    const eps = await fetchSantsTVSeriesEpisodesFor(
+      serieItem({ name: 'Breaking Bad', year: '2008', santstv_part: 4, santstv_shard: 'B' }),
+      'https://vod11.test/'
+    );
+    assert.equal(eps['1'].length, 2);
+    assert.equal(
+      eps['1'][0].sources?.[0].url,
+      'https://nixplay.lat/series/saimo-vods/221097/1396/1/1.mp4'
+    );
+  } finally {
+    restore();
+  }
+});

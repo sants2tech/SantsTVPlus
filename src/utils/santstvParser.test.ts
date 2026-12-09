@@ -12,6 +12,7 @@ import {
   parseSantsTVSeriesEpisodes,
   parseSantsTVSeriesShard,
   resolveSantsTVStreamToken,
+  santstvShardLetterForTitle,
 } from './santstvParser';
 
 test('normalizeSantsTVBaseUrl normalizes trailing slashes and preserves .txt files', () => {
@@ -97,6 +98,46 @@ test('resolveSantsTVStreamToken expands base tokens and appends .mp4 before quer
     'https://nixplay.lat/movie/santstv-vods/221097/999.mp4?lang=leg'
   );
   assert.equal(resolveSantsTVStreamToken('0:123', baseMap), null);
+});
+
+test('santstvShardLetterForTitle segue o bucketing do catálogo (letra sem acento ou #)', () => {
+  // Regra verificada nos ficheiros reais: o shard `#` não tem nenhuma
+  // linha a começar por letra (nem acentuada) e `series-E.txt` traz 16
+  // títulos a começar por É/È/Ê. O bug antigo usava o primeiro carácter
+  // cru e pedia `series-%28-0.txt` (404) para `(Des)encanto`.
+  assert.equal(santstvShardLetterForTitle('(Des)encanto'), '#');
+  assert.equal(santstvShardLetterForTitle('#Amor'), '#');
+  assert.equal(santstvShardLetterForTitle('(fdp)'), '#');
+  assert.equal(santstvShardLetterForTitle('.hack'), '#');
+  assert.equal(santstvShardLetterForTitle('100 Code'), '#');
+  assert.equal(santstvShardLetterForTitle('07 Ghost'), '#');
+  assert.equal(santstvShardLetterForTitle('1 Contra Todos'), '#');
+  assert.equal(santstvShardLetterForTitle('Breaking Bad'), 'B');
+  assert.equal(santstvShardLetterForTitle('É Amor ou Falsidade'), 'E');
+  assert.equal(santstvShardLetterForTitle('Águia de Fogo'), 'A');
+  assert.equal(santstvShardLetterForTitle('  M - À Caça de um Assassino'), 'M');
+  assert.equal(santstvShardLetterForTitle(''), '#');
+  assert.equal(santstvShardLetterForTitle('   '), '#');
+});
+
+test('parseSantsTVSeriesShard e parseSantsTVFilmesShard guardam a letra do shard no item', () => {
+  const baseMap = new Map<string, string>([['19', 'https://nixplay.lat/series/saimo-vods/221097/']]);
+  const catIds = { 'Letra #': 'cat-hash', 'Letra A': 'cat-a' };
+  // Linha real de series-#.txt.
+  const series = parseSantsTVSeriesShard('(Des)encanto\t2018\t0\t50\n', new Map(), '#', catIds);
+  assert.equal(series.length, 1);
+  assert.equal(series[0].name, '(Des)encanto');
+  assert.equal(series[0].santstv_part, 0);
+  assert.equal(series[0].santstv_shard, '#');
+  const movies = parseSantsTVFilmesShard(
+    '(Des)encontro Perfeito (2015)\tdub=18:332340\n',
+    new Map([['18', 'https://nixplay.lat/movie/saimo-vods/221097/']]),
+    new Map(),
+    '#',
+    catIds
+  );
+  assert.equal(movies.length, 1);
+  assert.equal(movies[0].santstv_shard, '#');
 });
 
 test('parseSantsTVCategoriasTxt, parseSantsTVFilmesShard, parseSantsTVSeriesShard, and parseSantsTVSeriesEpisodes work end-to-end', () => {

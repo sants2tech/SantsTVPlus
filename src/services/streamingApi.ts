@@ -49,6 +49,7 @@ import {
   parseSantsTVSeriesEpisodes,
   parseSantsTVSeriesShard,
   rankSantsTVSources,
+  santstvShardLetterForTitle,
   slugifyName,
   type SantsTVIndice,
 } from '../utils/santstvParser';
@@ -370,7 +371,18 @@ export async function fetchSantsTVSeriesEpisodesFor(
 ): Promise<Record<string, SantsTVEpisode[]>> {
   const base = normalizeSantsTVBaseUrl(vodUrl, DEFAULT_SANTSTV_VOD_URL);
   const name = item.name || item.title || '';
-  const letter = (name.trim().charAt(0) || '#').toUpperCase();
+  // A letra do shard é a do catálogo: o item já a traz guardada
+  // (`santstv_shard`, vinda do shard onde foi lido); sem ela, calcula-se
+  // a partir do título com a mesma regra do catálogo — primeira letra
+  // sem acento (É→E) ou '#' quando o título não começa por letra.
+  // O código antigo usava o primeiro carácter cru (`(` → `%28`) e pedia
+  // `series-%28-0.txt` (404) para `(Des)encanto`, por isso nenhuma série
+  // do shard `#` mostrava episódios.
+  const stored = (item.santstv_shard || '').trim().toUpperCase();
+  const letter =
+    stored === '#' || /^[A-Z]$/.test(stored)
+      ? stored
+      : santstvShardLetterForTitle(name);
   // Os episódios NÃO vivem em `series-<letra>.txt` (esse ficheiro só
   // traz título, ano, pedaço e contagem de episódios): vivem no ficheiro
   // de episódios `series-<letra>-<pedaço>.txt`, com blocos `@Título` e
