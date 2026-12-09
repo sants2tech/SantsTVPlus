@@ -6,7 +6,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Ban, Check, Play, Plus, X } from 'lucide-react';
-import type { MediaItem, MediaKind, SaimoEpisode } from '../types/media';
+import type { MediaItem, MediaKind, SantsTVEpisode } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import { MediaImage } from './MediaImage';
 
@@ -15,9 +15,9 @@ export interface DetailModalProps {
   view: MediaKind;
   isFavorite: boolean;
   related: MediaItem[];
-  episodes?: Record<string, SaimoEpisode[]> | null;
+  episodes?: Record<string, SantsTVEpisode[]> | null;
   onLoadEpisodes?: (item: MediaItem) => void;
-  onPlay: (item: MediaItem, view: MediaKind, episode?: SaimoEpisode) => void;
+  onPlay: (item: MediaItem, view: MediaKind, episode?: SantsTVEpisode) => void;
   onOpenItem: (item: MediaItem, view: MediaKind) => void;
   onToggleFavorite: (item: MediaItem, view: MediaKind) => void;
   onToggleBlock?: (item: MediaItem, view: MediaKind) => void;
@@ -47,17 +47,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const activeSeason = season || seasons[0];
   const seasonEpisodes = activeSeason && episodes ? episodes[activeSeason] || [] : [];
 
+  // O botão Voltar é tratado pelo App (dono único); este modal não regista
+  // o seu próprio Escape para não fechar duas vezes.
   useEffect(() => {
     setSeason(null);
   }, [item]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 flex items-end sm:items-center justify-center p-0 sm:p-6" role="dialog" aria-modal="true" aria-label={`Detalhes: ${title}`}>

@@ -6,7 +6,7 @@
 // r1-live-fullscreen, r3-player-hud): vídeo em ecrã inteiro, barra
 // superior "AO VIVO + canal", cartão de info "CH n · NO AR AGORA" com
 // progresso do programa, e barra de controlo em pílula (Grade EPG,
-// play/pausa, subir/descer de canal, volume, Fontes, ecrã inteiro).
+// play/pausa, subir/descer de canal, Fontes, ecrã inteiro).
 // Regras (skill iptv_streaming_site_build) mantidas:
 //  - watchdog armado em TODAS as aberturas, incluindo retoma automática
 //    e em cada zapping; pausa que nunca arrancou conta como parado;
@@ -16,11 +16,13 @@
 //  - fontes http tocam dentro da página via /api/proxy; sem ecrã de
 //    DNS nem de "página separada".
 // Atalhos (captura de teclado, antes da navegação espacial global):
-//  - Cima/Baixo: mudar de canal (ao vivo) / volume (VOD)
-//  - Esquerda/Direita: linha do tempo EPG (ao vivo) / recuar-avançar 10 s (VOD)
-//  - Enter: abrir/fechar lista de canais · Espaço/K: play/pausa
-//  - 0-9 + Enter: saltar para o número do canal · G: guia EPG
-//  - M: silenciar · F: ecrã inteiro · Esc: fechar overlay / fechar player
+//  - Cima/Baixo: mudar de canal (ao vivo) · Esquerda/Direita: mover o foco
+//    entre os botões do HUD (ao vivo) / recuar-avançar 10 s (VOD)
+//  - Enter: abrir a grade única (ao vivo) / play-pausa (VOD)
+//  - 0-9 + Enter: saltar para o número do canal · G: grade única (canais+EPG)
+//  - F: ecrã inteiro · Voltar/Esc: gerido pelo App (um só dono): fecha a
+//    grade, depois o player. O player NÃO tem controlo de volume: o vídeo
+//    toca sempre no volume normal (volume = 1 ao carregar cada fonte).
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -28,8 +30,6 @@ import Hls from 'hls.js';
 import {
   AlertTriangle,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   Heart,
   LayoutGrid,
@@ -42,13 +42,10 @@ import {
   SkipBack,
   SkipForward,
   Tv,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import type { Category, EPGProgram, EPGResult, MediaItem, MediaKind, StreamSource } from '../types/media';
 import { elapsedProgramPercent, formatEPGTime, getCurrentAndNextEPG, programTitleText } from '../utils/epg';
-import { computeEpgWindow } from '../utils/iptvFallback';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import { proxyStreamUrl } from '../utils/streamProxy';
 import { MediaImage } from './MediaImage';
@@ -57,7 +54,10 @@ import { LiveTVGuide } from './LiveTVGuide';
 export const STALL_TIMEOUT_MS = 25000;
 const HUD_HIDE_MS = 4000;
 
-export type PlayerOverlay = 'none' | 'channels' | 'guide' | 'timeline' | 'sources';
+/** Overlays do player: só a grade única (canais + EPG juntos) e as fontes.
+ *  Não há lista de canais separada nem faixa de linha do tempo: a Grade EPG
+ *  (LiveTVGuide) já mostra canais e programação juntos. */
+export type PlayerOverlay = 'none' | 'guide' | 'sources';
 
 export interface PlayerModalProps {
   item: MediaItem;
@@ -66,11 +66,10 @@ export interface PlayerModalProps {
   epg?: EPGResult | null;
   /** Episódio selecionado (séries): o player toca a sua primeira fonte. */
   episodeSources?: StreamSource[];
-  /** Lista visível de canais (para zapping e para a lista lateral). */
+  /** Lista visível de canais (para zapping e para a grade única). */
   channels?: MediaItem[];
   categories?: Category[];
   epgMap?: Record<string, EPGProgram[]>;
-  epgByChannelId?: Record<string, EPGResult | null>;
   favoriteIds?: string[];
   onClose: () => void;
   onToggleFavorite?: (item: MediaItem, view: MediaKind) => void;
@@ -80,6 +79,10 @@ export interface PlayerModalProps {
   onSelectGuideChannel?: (channel: MediaItem) => void;
   /** Minimizar: fecha o ecrã inteiro e mantém o canal no MiniLivePlayer. */
   onMinimize?: (item: MediaItem) => void;
+  /** O App é o único dono do botão Voltar: avisa-o quando a grade abre/fecha. */
+  onOverlayChange?: (open: boolean) => void;
+  /** Pedido do App para fechar a grade (botão Voltar com a grade aberta). */
+  closeOverlayRequest?: number;
   onProgress?: (seconds: number, duration: number) => void;
   onEnded?: () => void;
 }
@@ -93,13 +96,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   channels,
   categories,
   epgMap,
-  epgByChannelId,
   favoriteIds,
   onClose,
   onToggleFavorite,
   onZapChannel,
   onSelectGuideChannel,
   onMinimize,
+  onOverlayChange,
+  closeOverlayRequest,
   onProgress,
   onEnded,
 }) => {
@@ -108,8 +112,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const [sourceIndex, setSourceIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
-  const [volume, setVolume] = useState(0.8);
   const [isStalled, setIsStalled] = useState(false);
   const [resolvingEmbed, setResolvingEmbed] = useState(false);
   const [status, setStatus] = useState('A ligar…');
@@ -120,11 +122,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   // HUD / overlays
   const [controlsVisible, setControlsVisible] = useState(true);
   const [overlay, setOverlay] = useState<PlayerOverlay>('none');
-  const [listCategory, setListCategory] = useState<string | null>(null);
-  const [listFocus, setListFocus] = useState(0);
   const [numberBuffer, setNumberBuffer] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [guideOffsetHours, setGuideOffsetHours] = useState(0);
 
   // Estado do watchdog — refs para não reiniciar o temporizador a cada render.
   const openedAtRef = useRef<number>(Date.now());
@@ -134,7 +133,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const stallTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const numberTimerRef = useRef<number | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const progressRef = useRef(onProgress);
   progressRef.current = onProgress;
 
@@ -162,6 +160,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   pausedRef.current = !isPlaying;
   const stalledRef = useRef(false);
   stalledRef.current = isStalled;
+  const hudHiddenRef = useRef(false);
+  hudHiddenRef.current = !controlsVisible;
 
   const showControls = useCallback((ms: number = HUD_HIDE_MS) => {
     setControlsVisible(true);
@@ -265,6 +265,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       }
       playUrl = proxyStreamUrl(playUrl);
 
+      // Sem controlo de volume no player: o vídeo toca sempre no volume
+      // normal (o volume padrão do navegador já é 1; forçamos aqui para o
+      // caso de o elemento ter ficado silenciado noutro contexto).
+      video.volume = 1;
+      video.muted = false;
+
       const isHls = /\.m3u8(\?|$)/i.test(playUrl);
       try {
         if (isHls && Hls.isSupported()) {
@@ -357,22 +363,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     [showControls]
   );
 
-  const applyVolume = useCallback((nextVolume: number, muted: boolean) => {
-    const video = videoRef.current;
-    const v = Math.max(0, Math.min(1, nextVolume));
-    setVolume(v);
-    setIsMuted(muted);
-    if (video) {
-      video.volume = v;
-      video.muted = muted;
-    }
-  }, []);
-
-  const toggleMute = useCallback(() => {
-    applyVolume(volume, !isMuted);
-    showControls();
-  }, [applyVolume, isMuted, showControls, volume]);
-
   const toggleFullscreen = useCallback(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -386,6 +376,47 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
+
+  // O player abre em ecrã inteiro real: pede fullscreen ao abrir (só na
+  // primeira montagem, não em cada zapping). Se o navegador bloquear o
+  // pedido (a abertura não veio de um gesto do utilizador, p. ex. retoma
+  // automática), o pedido falha em silêncio e o layout fixo inset-0
+  // continua a ocupar o ecrã todo; o botão de ecrã inteiro fica disponível.
+  const requestedFullscreenRef = useRef(false);
+  useEffect(() => {
+    if (requestedFullscreenRef.current) return;
+    requestedFullscreenRef.current = true;
+    const container = containerRef.current;
+    if (container && !document.fullscreenElement) {
+      void container.requestFullscreen?.().catch(() => undefined);
+    }
+    return () => {
+      if (document.fullscreenElement === container) {
+        void document.exitFullscreen().catch(() => undefined);
+      }
+    };
+    // Só na montagem: sair do player (fechar/minimizar) sai do fullscreen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A grade abre/fecha: avisar o App (dono único do botão Voltar) e, ao
+  // abrir, pôr o foco no botão de fechar da grade para o controlo remoto.
+  useEffect(() => {
+    onOverlayChange?.(overlay !== 'none');
+    if (overlay === 'guide') {
+      window.setTimeout(() => {
+        document.getElementById('player-guide-close')?.focus({ preventScroll: true });
+      }, 0);
+    }
+  }, [overlay, onOverlayChange]);
+
+  // Pedido do App (botão Voltar com a grade aberta): fechar a grade.
+  const lastCloseRequestRef = useRef(0);
+  useEffect(() => {
+    if (!closeOverlayRequest || closeOverlayRequest === lastCloseRequestRef.current) return;
+    lastCloseRequestRef.current = closeOverlayRequest;
+    setOverlay('none');
+  }, [closeOverlayRequest]);
 
   const zap = useCallback(
     (delta: number) => {
@@ -411,73 +442,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     [isLive, channels, onZapChannel, item]
   );
 
-  // --- Lista de canais (overlay lateral, estilo TiviMate) --------------------
-  const listChannels = useMemo(() => {
-    if (!channels) return [];
-    if (listCategory === '__fav__') {
-      const favs = new Set(favoriteIds || []);
-      return channels.filter((c) => favs.has(itemId(c)));
-    }
-    if (!listCategory) return channels;
-    return channels.filter(
-      (c) => String(c.category_id) === listCategory || (c.category_ids || []).includes(listCategory)
-    );
-  }, [channels, listCategory, favoriteIds]);
-
-  const listEpg = useMemo(() => {
-    const out = new Map<string, string>();
-    if (!epgByChannelId) return out;
-    for (const ch of listChannels) {
-      const id = itemId(ch);
-      const { current } = getCurrentAndNextEPG(epgByChannelId[id] || null, nowMs);
-      if (current) out.set(id, programTitleText(current));
-    }
-    return out;
-  }, [listChannels, epgByChannelId, nowMs]);
-
-  useEffect(() => {
-    if (overlay !== 'channels') return;
-    const idx = listChannels.findIndex((c) => itemId(c) === itemId(item));
-    setListFocus(idx >= 0 ? idx : 0);
-  }, [overlay, listChannels, item]);
-
-  useEffect(() => {
-    if (overlay !== 'channels') return;
-    const el = listRef.current?.querySelector<HTMLElement>(`[data-row="${listFocus}"]`);
-    el?.scrollIntoView({ block: 'nearest' });
-  }, [listFocus, overlay]);
-
-  const playListChannel = useCallback(
-    (ch: MediaItem) => {
-      setOverlay('none');
-      if (itemId(ch) === itemId(item)) return;
-      onZapChannel?.(ch);
-    },
-    [item, onZapChannel]
-  );
-
-  // --- Linha do tempo EPG (faixa inferior) ------------------------------------
-  const timelineWindow = useMemo(
-    () => computeEpgWindow(nowMs, guideOffsetHours, 2, 30),
-    [nowMs, guideOffsetHours]
-  );
-  const timelinePrograms = useMemo(() => {
-    if (!epg?.programs?.length) return [];
-    const start = timelineWindow.startMs;
-    const end = timelineWindow.endMs;
-    return epg.programs
-      .filter((p) => {
-        const s = new Date(p.start).getTime();
-        const e = new Date(p.stop).getTime();
-        return Number.isFinite(s) && Number.isFinite(e) && e > start && s < end;
-      })
-      .sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
-  }, [epg, timelineWindow]);
-  const timelineNowPct =
-    timelineWindow.endMs > timelineWindow.startMs
-      ? Math.max(0, Math.min(100, ((nowMs - timelineWindow.startMs) / (timelineWindow.endMs - timelineWindow.startMs)) * 100))
-      : 0;
-
   // --- Teclado (fase de captura: corre antes da navegação espacial global) ---
   const numberBufferRef = useRef('');
   numberBufferRef.current = numberBuffer;
@@ -491,57 +455,41 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       const tag = target?.tagName;
       const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        showControls();
-        if (overlayRefForKeys.current !== 'none') setOverlay('none');
-        else onClose();
-        return;
-      }
+      // Voltar/Esc: NÃO é tratado aqui — o App é o único dono do botão
+      // Voltar (fecha a grade, depois o player). Se este handler o
+      // tratasse também, o fecho disparava duas vezes.
       if (inField) return;
 
       const key = e.key;
       const isArrow = key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight';
 
       if (isArrow) {
-        e.preventDefault();
-        e.stopPropagation();
+        // Com um overlay aberto (grade ou fontes), as setas NÃO são do
+        // player: deixam passar para a navegação espacial global, que move
+        // o foco entre os botões do overlay. Sem overlay, Cima/Baixo fazem
+        // zapping (ao vivo); Esquerda/Direita movem o foco do HUD — se o
+        // HUD estiver escondido, a primeira seta só o mostra.
+        if (overlayRefForKeys.current !== 'none') return;
         showControls();
-        if (overlayRefForKeys.current === 'channels') {
-          setListFocus((f) => {
-            const d = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
-            if (d === 0) return f;
-            return Math.max(0, Math.min(listChannels.length - 1, f + d));
-          });
-          if (key === 'ArrowLeft' || key === 'ArrowRight') setOverlay('none');
+        if (isLive && (key === 'ArrowUp' || key === 'ArrowDown')) {
+          e.preventDefault();
+          e.stopPropagation();
+          zapRef.current(key === 'ArrowUp' ? 1 : -1);
           return;
         }
-        if (overlayRefForKeys.current === 'timeline') {
-          if (key === 'ArrowLeft') setGuideOffsetHours((h) => h - 0.5);
-          if (key === 'ArrowRight') setGuideOffsetHours((h) => h + 0.5);
-          if (key === 'ArrowUp' || key === 'ArrowDown') setOverlay('none');
+        if (!isLive && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+          e.preventDefault();
+          e.stopPropagation();
+          seekBy(key === 'ArrowLeft' ? -10 : 10);
           return;
         }
-        if (overlayRefForKeys.current === 'guide') {
-          if (key === 'ArrowUp' || key === 'ArrowDown') {
-            const panel = document.getElementById('player-guide-panel');
-            panel?.scrollBy({ top: key === 'ArrowUp' ? -220 : 220 });
-          }
-          return;
-        }
-        if (isLive) {
-          if (key === 'ArrowUp') zapRef.current(1);
-          else if (key === 'ArrowDown') zapRef.current(-1);
-          else if (key === 'ArrowLeft' || key === 'ArrowRight') {
-            setGuideOffsetHours(0);
-            setOverlay('timeline');
-          }
-        } else {
-          if (key === 'ArrowUp') applyVolume(volume + 0.1, false);
-          else if (key === 'ArrowDown') applyVolume(volume - 0.1, false);
-          else if (key === 'ArrowLeft') seekBy(-10);
-          else if (key === 'ArrowRight') seekBy(10);
+        // Esquerda/Direita ao vivo e Cima/Baixo em VOD: foco espacial.
+        // Com o HUD escondido, a seta só o revelou (acima); sem travar a
+        // navegação global, o foco iria para um botão invisível — por isso,
+        // nesse caso, consumimos a tecla sem navegar.
+        if (hudHiddenRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
         }
         return;
       }
@@ -566,18 +514,13 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           if (Number.isFinite(n)) zapToNumber(n);
           return;
         }
-        if (overlayRefForKeys.current === 'channels') {
-          e.preventDefault();
-          e.stopPropagation();
-          const ch = listChannels[listFocus];
-          if (ch) playListChannel(ch);
-          return;
-        }
+        // Com overlay aberto, o Enter é do botão focado (clique nativo) ou
+        // da navegação global: não o intercetar aqui.
         if (overlayRefForKeys.current !== 'none') return;
         if (tag === 'BUTTON') return; // clique nativo do botão focado
         e.preventDefault();
         e.stopPropagation();
-        if (isLive) setOverlay('channels');
+        if (isLive) setOverlay('guide');
         else togglePlay();
         return;
       }
@@ -598,12 +541,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         setOverlay((o) => (o === 'guide' ? 'none' : 'guide'));
         return;
       }
-      if (key === 'm' || key === 'M') {
-        e.preventDefault();
-        e.stopPropagation();
-        toggleMute();
-        return;
-      }
       if (key === 'f' || key === 'F') {
         e.preventDefault();
         e.stopPropagation();
@@ -615,17 +552,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [
     isLive,
-    listChannels,
-    listFocus,
     onClose,
-    playListChannel,
     seekBy,
     showControls,
     toggleFullscreen,
-    toggleMute,
     togglePlay,
-    volume,
-    applyVolume,
     zapToNumber,
   ]);
 
@@ -697,7 +628,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         controls={false}
         playsInline
         autoPlay
-        muted={isMuted}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onTimeUpdate={onTimeUpdate}
@@ -893,181 +823,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         </div>
       )}
 
-      {/* Linha do tempo EPG (faixa inferior) */}
-      {overlay === 'timeline' && isLive && (
-        <div className="absolute bottom-[92px] inset-x-4 sm:inset-x-6 z-30 bg-[#0B1220]/95 backdrop-blur border border-white/10 rounded-2xl p-3 sm:p-4">
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <div className="text-xs font-extrabold tracking-widest text-[#16D9C0]">
-              GUIA · {title} · {timelineWindow.slots[0]?.label || ''} –{' '}
-              {timelineWindow.slots[timelineWindow.slots.length - 1]?.label || ''}
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setGuideOffsetHours((h) => h - 0.5)}
-                aria-label="Guia mais cedo"
-                className="p-2 rounded-lg bg-[#17213B] text-white hover:bg-[#286BFF] cursor-pointer"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setGuideOffsetHours(0)}
-                className="px-2.5 py-2 rounded-lg bg-[#17213B] text-white text-xs font-semibold hover:bg-[#286BFF] cursor-pointer"
-              >
-                Agora
-              </button>
-              <button
-                type="button"
-                onClick={() => setGuideOffsetHours((h) => h + 0.5)}
-                aria-label="Guia mais tarde"
-                className="p-2 rounded-lg bg-[#17213B] text-white hover:bg-[#286BFF] cursor-pointer"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setOverlay('none')}
-                aria-label="Fechar linha do tempo"
-                className="p-2 rounded-lg bg-[#17213B] text-white hover:bg-[#FF3B30] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-          <div className="relative h-14 rounded-xl bg-black/40 overflow-hidden">
-            {timelinePrograms.map((p) => {
-              const s = new Date(p.start).getTime();
-              const e = new Date(p.stop).getTime();
-              const left = Math.max(0, ((s - timelineWindow.startMs) / (timelineWindow.endMs - timelineWindow.startMs)) * 100);
-              const width = Math.max(4, Math.min(100 - left, ((e - s) / (timelineWindow.endMs - timelineWindow.startMs)) * 100));
-              const isNow = nowMs >= s && nowMs < e;
-              return (
-                <div
-                  key={`${p.start}-${p.title}`}
-                  className={`absolute top-1 bottom-1 rounded-lg px-2 py-1.5 overflow-hidden text-[11px] leading-tight ${
-                    isNow ? 'bg-[#286BFF] text-white font-bold' : 'bg-white/[0.07] text-white/80'
-                  }`}
-                  style={{ left: `${left}%`, width: `${width}%` }}
-                  title={`${programTitleText(p)} · ${formatEPGTime(p.start)}–${formatEPGTime(p.stop)}`}
-                >
-                  <span className="block truncate">{programTitleText(p)}</span>
-                  <span className="block text-[10px] opacity-70 tabular-nums">
-                    {formatEPGTime(p.start)}–{formatEPGTime(p.stop)}
-                  </span>
-                </div>
-              );
-            })}
-            {!timelinePrograms.length && (
-              <div className="absolute inset-0 flex items-center justify-center text-xs text-[#8E9BB8]">
-                Sem programação neste intervalo.
-              </div>
-            )}
-            <div className="absolute top-0 bottom-0 w-0.5 bg-[#16D9C0]" style={{ left: `${timelineNowPct}%` }} />
-          </div>
-          <p className="text-[11px] text-[#8E9BB8] mt-2">← → muda o horário · ↑ ↓ fecha a linha do tempo · G abre a grade completa</p>
-        </div>
-      )}
-
-      {/* Lista de canais (painel lateral, estilo TiviMate) */}
-      {overlay === 'channels' && isLive && (
-        <div className="absolute left-0 top-0 bottom-0 z-30 w-[340px] max-w-[88vw] bg-[#080B16]/97 backdrop-blur border-r border-white/10 flex flex-col">
-          <div className="flex items-center justify-between px-4 pt-4 pb-2">
-            <h3 className="font-display text-base font-extrabold text-white">Canais</h3>
-            <button
-              type="button"
-              onClick={() => setOverlay('none')}
-              aria-label="Fechar lista de canais"
-              className="p-2 rounded-lg bg-[#17213B] text-white hover:bg-[#FF3B30] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex gap-2 px-4 pb-3 overflow-x-auto no-scrollbar">
-            <button
-              type="button"
-              onClick={() => setListCategory(null)}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                listCategory === null ? 'bg-[#286BFF] text-white' : 'bg-[#11182A] text-[#8E9BB8] hover:text-white'
-              }`}
-            >
-              Todos
-            </button>
-            <button
-              type="button"
-              onClick={() => setListCategory('__fav__')}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                listCategory === '__fav__' ? 'bg-[#286BFF] text-white' : 'bg-[#11182A] text-[#8E9BB8] hover:text-white'
-              }`}
-            >
-              Favoritos
-            </button>
-            {(categories || []).map((cat) => (
-              <button
-                key={String(cat.category_id)}
-                type="button"
-                onClick={() => setListCategory(String(cat.category_id))}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                  listCategory === String(cat.category_id)
-                    ? 'bg-[#286BFF] text-white'
-                    : 'bg-[#11182A] text-[#8E9BB8] hover:text-white'
-                }`}
-              >
-                {cat.category_name}
-              </button>
-            ))}
-          </div>
-          <div ref={listRef} className="flex-1 overflow-y-auto sants-scroll px-2 pb-4" role="listbox" aria-label="Lista de canais">
-            {!listChannels.length && (
-              <p className="text-sm text-[#8E9BB8] px-2 py-4">Nenhum canal nesta categoria.</p>
-            )}
-            {listChannels.map((ch, idx) => {
-              const id = itemId(ch);
-              const isCurrent = id === itemId(item);
-              const isFocused = idx === listFocus;
-              const program = listEpg.get(id);
-              return (
-                <button
-                  key={id || ch.name}
-                  type="button"
-                  data-row={idx}
-                  role="option"
-                  aria-selected={isCurrent}
-                  onClick={() => playListChannel(ch)}
-                  onMouseEnter={() => setListFocus(idx)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left cursor-pointer ${
-                    isCurrent
-                      ? 'bg-[#286BFF]/20 border border-[#286BFF]/50'
-                      : isFocused
-                        ? 'bg-white/[0.07]'
-                        : 'hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <span className="w-7 text-right text-xs font-bold text-[#8E9BB8] tabular-nums shrink-0">
-                    {(channels?.findIndex((c) => itemId(c) === id) ?? -1) + 1}
-                  </span>
-                  <span className="w-9 h-9 rounded-lg bg-[#17213B] overflow-hidden shrink-0 flex items-center justify-center">
-                    {itemImg(ch) ? (
-                      <MediaImage src={itemImg(ch)} alt={itemName(ch)} kind="canais" className="w-full h-full object-cover" />
-                    ) : (
-                      <Tv className="w-4 h-4 text-[#8E9BB8]" />
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="block text-[13px] font-semibold text-white truncate">{itemName(ch)}</span>
-                      {isCurrent && <span className="w-2 h-2 rounded-full bg-[#16D9C0] animate-pulse shrink-0" />}
-                    </span>
-                    <span className="block text-[11px] text-[#8E9BB8] truncate">{program || 'Sem programação'}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="text-[11px] text-[#8E9BB8] px-4 pb-3">↑ ↓ navega · Enter reproduz · Esc fecha · digite o número do canal</p>
-        </div>
-      )}
-
       {/* Guia EPG completa dentro do player (o vídeo continua por baixo) */}
       {overlay === 'guide' && isLive && (
         <div className="absolute inset-0 z-30 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-6">
@@ -1076,6 +831,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               <h3 className="font-display text-base font-extrabold text-white">Grade de canais · EPG</h3>
               <button
                 type="button"
+                id="player-guide-close"
                 onClick={() => setOverlay('none')}
                 aria-label="Fechar guia"
                 className="p-2 rounded-lg bg-[#17213B] text-white hover:bg-[#FF3B30] cursor-pointer"
@@ -1242,45 +998,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
               </button>
             </>
           )}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleMute();
-            }}
-            aria-label={isMuted ? 'Ativar som' : 'Silenciar'}
-            className="min-w-11 min-h-11 p-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white cursor-pointer"
-          >
-            {isMuted || volume === 0 ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={isMuted ? 0 : Math.round(volume * 100)}
-            onChange={(e) => applyVolume(Number(e.target.value) / 100, false)}
-            onClick={(e) => e.stopPropagation()}
-            aria-label="Volume"
-            className="w-20 sm:w-28 accent-[#286BFF] cursor-pointer"
-          />
           <span className="hidden lg:block text-xs text-[#8E9BB8] tabular-nums px-1">
             {isLive ? (isPlaying ? 'AO VIVO' : 'Em pausa') : `${fmt(currentTime)} / ${fmt(duration)}`}
           </span>
           <div className="flex-1" />
-          {isLive && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setOverlay((o) => (o === 'channels' ? 'none' : 'channels'));
-                showControls();
-              }}
-              className="min-w-11 min-h-11 px-3 rounded-xl bg-[#17213B] hover:bg-white/10 text-white text-xs sm:text-sm font-semibold flex items-center gap-2 cursor-pointer"
-            >
-              <Tv className="w-5 h-5" />
-              <span className="hidden md:inline">Canais</span>
-            </button>
-          )}
           {effectiveSources.length > 1 && (
             <button
               type="button"

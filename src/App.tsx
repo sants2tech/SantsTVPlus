@@ -6,7 +6,7 @@
 // SportsView, HistoryView, ProfileView, SettingsView, AddonsView,
 // AuthGate, AuthBridgeView) e dos serviços intactos (firestoreUser,
 // storage, addonManager, catalog, epg, iptvFallback).
-// Dados: só catálogo real (Saimo + EmbedTV + addons do utilizador); zero
+// Dados: só catálogo real (SantsTV + EmbedTV + addons do utilizador); zero
 // addons pré-instalados; nada de títulos/posters fictícios do PDF de design.
 // ---------------------------------------------------------------------------
 
@@ -24,7 +24,7 @@ import type {
   MediaKind,
   NavView,
   RecentChannel,
-  SaimoEpisode,
+  SantsTVEpisode,
   StremioAddonConfig,
   StreamSource,
 } from './types/media';
@@ -75,8 +75,8 @@ import {
 } from './services/storage';
 import {
   fetchJson,
-  fetchSaimoSeriesEpisodesFor,
-  loadSaimoCatalogs,
+  fetchSantsTVSeriesEpisodesFor,
+  loadSantsTVCatalogs,
   resolveItemSources,
   resolveStremioSources,
 } from './services/streamingApi';
@@ -90,6 +90,7 @@ import {
   visibleItems,
 } from './utils/catalog';
 import { normalizeChannelName } from './utils/epg';
+import { isBackKey, isEditableElement } from './utils/spatialNav';
 import { resolveInitialBridgeQuery } from './utils/authBridge';
 
 const EMPTY_CATALOGS: CatalogMap = {
@@ -146,9 +147,14 @@ export default function App(): React.ReactElement {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const [playing, setPlaying] = useState<PlayingState | null>(null);
   const [detail, setDetail] = useState<DetailState | null>(null);
-  const [detailEpisodes, setDetailEpisodes] = useState<Record<string, SaimoEpisode[]> | null>(null);
+  const [detailEpisodes, setDetailEpisodes] = useState<Record<string, SantsTVEpisode[]> | null>(null);
   const [guideChannel, setGuideChannel] = useState<MediaItem | null>(null);
   const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
+  // Botão Voltar (um só dono, aqui no App) e confirmação de fecho do app.
+  const [playerOverlayOpen, setPlayerOverlayOpen] = useState(false);
+  const [closeOverlayRequest, setCloseOverlayRequest] = useState(0);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closeBlocked, setCloseBlocked] = useState(false);
 
   const uidRef = useRef<string | null>(null);
   const historyItemsRef = useRef<MediaItem[]>(loadHistory(null));
@@ -212,7 +218,7 @@ export default function App(): React.ReactElement {
   const reloadCatalogs = useCallback(async () => {
     setLoadingCatalogs(true);
     try {
-      const loaded = await loadSaimoCatalogs(listSources);
+      const loaded = await loadSantsTVCatalogs(listSources);
       let merged = loaded.catalogs;
       // Addons do utilizador: catálogos Stremio + playlists Kodi (M3U).
       const addonMovies: MediaItem[] = [];
@@ -300,7 +306,7 @@ export default function App(): React.ReactElement {
     for (const ch of catalogs.canais.items) {
       const id = itemId(ch);
       const programs = epgMap[`id:${id}`] || epgMap[normalizeChannelName(ch.name)] || [];
-      if (id) out[id] = { source: 'saimo', programs };
+      if (id) out[id] = { source: 'santstv', programs };
     }
     return out;
   }, [catalogs.canais.items, epgMap]);
@@ -340,7 +346,7 @@ export default function App(): React.ReactElement {
         _view: view,
         _progress: progress,
         _duration: duration,
-        _resumeUrl: item.stream_url || (item.saimo_sources?.[0]?.url ?? ''),
+        _resumeUrl: item.stream_url || (item.santstv_sources?.[0]?.url ?? ''),
         _resumeTitle: itemName(item),
         _srcType: view === 'canais' ? 'tv' : view === 'series' ? 'series' : 'movie',
         _srcId: id,
@@ -369,7 +375,7 @@ export default function App(): React.ReactElement {
   );
 
   const playItem = useCallback(
-    async (item: MediaItem, view: MediaKind, episode?: SaimoEpisode) => {
+    async (item: MediaItem, view: MediaKind, episode?: SantsTVEpisode) => {
       let sources: StreamSource[] = [];
       let episodeSources: StreamSource[] | undefined;
       if (episode?.sources?.length) {
@@ -507,7 +513,7 @@ export default function App(): React.ReactElement {
 
   const loadDetailEpisodes = useCallback(
     async (item: MediaItem) => {
-      const eps = await fetchSaimoSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
+      const eps = await fetchSantsTVSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
       setDetailEpisodes(eps);
       setDetail((d) => (d ? { ...d, item: { ...d.item, episodes: eps } } : d));
     },
@@ -519,6 +525,59 @@ export default function App(): React.ReactElement {
     if (focus) setSettingsFocus(focus);
     setSelectedCategoryId(null);
   }, []);
+
+  // --- Botão Voltar: UM SÓ DONO (fase de captura, antes de qualquer outro
+  // handler) ---------------------------------------------------------------
+  // Ordem, sem disparar duas vezes (stopImmediatePropagation):
+  //   1. modal de login aberto → o AuthGate trata as suas próprias teclas;
+  //      o App não fecha nada por acidente;
+  //   2. diálogo "fechar o app" aberto → Voltar cancela-o;
+  //   3. player aberto com a grade única aberta → fechar só a grade
+  //      (o PlayerModal recebe o pedido por closeOverlayRequest);
+  //   4. player aberto sem overlay → fechar o player (sai do fullscreen);
+  //   5. modal de detalhes aberto → fechá-lo;
+  //   6. outra vista que não a Início → voltar à Início;
+  //   7. Início → perguntar se quer fechar o app.
+  // Teclas: Escape, GoBack/BrowserBack, teclas de Voltar da TV Android
+  // (keyCode 10009/461/4) e Backspace fora de campos de texto. Nota: com o
+  // player em ecrã inteiro real, o navegador consome o primeiro Esc para
+  // sair do fullscreen sem entregar a tecla à página — nesse caso é preciso
+  // um segundo Voltar para fechar o player.
+  useEffect(() => {
+    const onBackKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const inField = isEditableElement(e.target as Element | null);
+      if (!isBackKey(e, inField)) return;
+      if (authModalOpen || pendingUser !== null) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (closeConfirmOpen) {
+        setCloseConfirmOpen(false);
+        setCloseBlocked(false);
+        return;
+      }
+      if (playing) {
+        if (playerOverlayOpen) {
+          setCloseOverlayRequest((n) => n + 1);
+          return;
+        }
+        setPlaying(null);
+        return;
+      }
+      if (detail) {
+        setDetail(null);
+        return;
+      }
+      if (view !== 'inicio') {
+        selectView('inicio');
+        return;
+      }
+      setCloseBlocked(false);
+      setCloseConfirmOpen(true);
+    };
+    window.addEventListener('keydown', onBackKey, true);
+    return () => window.removeEventListener('keydown', onBackKey, true);
+  }, [authModalOpen, pendingUser, closeConfirmOpen, playing, playerOverlayOpen, detail, view, selectView]);
 
   // --- Render ----------------------------------------------------------------
   if (bridgeQuery.active) {
@@ -652,7 +711,7 @@ export default function App(): React.ReactElement {
           <div className="px-4 sm:px-6 lg:px-8 py-5">
             <MediaGrid
               title={view === 'filmes' ? 'Filmes' : 'Séries'}
-              subtitle={view === 'filmes' ? 'Catálogo Saimo e addons' : 'Séries do catálogo Saimo e addons'}
+              subtitle={view === 'filmes' ? 'Catálogo SantsTV e addons' : 'Séries do catálogo SantsTV e addons'}
               items={view === 'filmes' ? visibleMovies : visibleSeries}
               categories={catalogs[view].categories}
               selectedCategoryId={selectedCategoryId}
@@ -911,13 +970,14 @@ export default function App(): React.ReactElement {
           channels={visibleChannels}
           categories={catalogs.canais.categories}
           epgMap={epgMap}
-          epgByChannelId={epgByChannelId}
           favoriteIds={favoriteIds}
           onClose={() => setPlaying(null)}
           onToggleFavorite={toggleFavorite}
           onZapChannel={(ch) => void playItem(ch, 'canais')}
           onSelectGuideChannel={(ch) => setGuideChannel(ch)}
           onMinimize={handleMinimizePlayer}
+          onOverlayChange={setPlayerOverlayOpen}
+          closeOverlayRequest={closeOverlayRequest}
           onProgress={handlePlayerProgress}
         />
       )}
@@ -939,6 +999,70 @@ export default function App(): React.ReactElement {
               setAuthModalOpen(false);
             }}
           />
+        </div>
+      )}
+
+      {closeConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Fechar o app"
+        >
+          <div className="w-full max-w-sm bg-[#11182A] border border-white/10 rounded-2xl p-5 text-center">
+            {!closeBlocked ? (
+              <>
+                <h2 className="font-display text-lg font-extrabold text-white">Deseja fechar o app?</h2>
+                <p className="text-sm text-[#8E9BB8] mt-2">
+                  O app vai ser fechado. Se o navegador não fechar esta aba sozinho, feche a aba
+                  manualmente.
+                </p>
+                <div className="flex gap-2 mt-5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // window.close() só fecha abas que o script abriu; nos
+                      // outros casos o navegador ignora o pedido em silêncio
+                      // — por isso mostramos a nota abaixo em vez de fingir
+                      // que fechou.
+                      window.close();
+                      setCloseBlocked(true);
+                    }}
+                    className="flex-1 px-4 py-2.5 rounded-xl bg-[#FF3B30] hover:bg-[#FF5A4E] text-white text-sm font-bold cursor-pointer"
+                  >
+                    Sim, fechar
+                  </button>
+                  <button
+                    type="button"
+                    data-tv-autofocus="true"
+                    onClick={() => setCloseConfirmOpen(false)}
+                    className="flex-1 px-4 py-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    Não
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 className="font-display text-lg font-extrabold text-white">A fechar…</h2>
+                <p className="text-sm text-[#8E9BB8] mt-2">
+                  O navegador não deixou fechar esta aba automaticamente — só deixa o site fechar
+                  abas que ele próprio abriu. Feche a aba manualmente quando quiser sair.
+                </p>
+                <button
+                  type="button"
+                  data-tv-autofocus="true"
+                  onClick={() => {
+                    setCloseConfirmOpen(false);
+                    setCloseBlocked(false);
+                  }}
+                  className="w-full mt-5 px-4 py-2.5 rounded-xl bg-[#286BFF] hover:bg-[#3B7BFF] text-white text-sm font-bold cursor-pointer"
+                >
+                  Entendi
+                </button>
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

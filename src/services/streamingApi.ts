@@ -1,14 +1,14 @@
 // ---------------------------------------------------------------------------
-// SantsTV+ — acesso às fontes de catálogo (Saimo, EmbedTV, addons)
+// SantsTV+ — acesso às fontes de catálogo (SantsTV, EmbedTV, addons)
 // RECONSTRUÍDO (2026-12-08): este ficheiro veio com 0 bytes no export do
 // AI Studio. O que está aqui:
 //  - validateAndFetchStremioAddon / inspectKodiSourceUrl: a API exata que
 //    AddonsView.tsx importa (assinaturas e retornos inferidos do uso).
-//  - loadSaimoCatalogs / fetchEmbedTvCatalogs: orquestração nova, construída
-//    sobre os utils intactos (saimoParser, iptvFallback, embedtv, epg).
-//    Os nomes exatos dos ficheiros de shard VOD Saimo não constam do
+//  - loadSantsTVCatalogs / fetchEmbedTvCatalogs: orquestração nova, construída
+//    sobre os utils intactos (santstvParser, iptvFallback, embedtv, epg).
+//    Os nomes exatos dos ficheiros de shard VOD SantsTV não constam do
 //    export; o carregamento tenta vários candidatos e tolera falhas —
-//    ver comentários em fetchSaimoVod.
+//    ver comentários em fetchSantsTVVod.
 //  - Zero addons pré-instalados: os addons só entram via manifesto
 //    Stremio / Kodi adicionado pelo utilizador.
 // ---------------------------------------------------------------------------
@@ -21,7 +21,7 @@ import type {
   KodiAddonConfig,
   ListSourcesConfig,
   MediaItem,
-  SaimoEpisode,
+  SantsTVEpisode,
   StremioAddonConfig,
   StreamSource,
 } from '../types/media';
@@ -38,17 +38,17 @@ import { normalizeChannelName, parseEPGJSON } from '../utils/epg';
 import { getFallbackChannels, getFallbackEvents, buildFallbackEPGMap } from '../utils/iptvFallback';
 import { buildRankedSources } from '../utils/catalog';
 import {
-  DEFAULT_SAIMO_CHANNELS_URL,
-  DEFAULT_SAIMO_VOD_URL,
-  normalizeSaimoBaseUrl,
-  parseSaimoCategoriasTxt,
-  parseSaimoChannelsTxt,
-  parseSaimoFilmesShard,
-  parseSaimoIndiceTxt,
-  parseSaimoSeriesEpisodes,
-  parseSaimoSeriesShard,
+  DEFAULT_SANTSTV_CHANNELS_URL,
+  DEFAULT_SANTSTV_VOD_URL,
+  normalizeSantsTVBaseUrl,
+  parseSantsTVCategoriasTxt,
+  parseSantsTVChannelsTxt,
+  parseSantsTVFilmesShard,
+  parseSantsTVIndiceTxt,
+  parseSantsTVSeriesEpisodes,
+  parseSantsTVSeriesShard,
   slugifyName,
-} from '../utils/saimoParser';
+} from '../utils/santstvParser';
 import { proxyStreamUrl } from '../utils/streamProxy';
 
 const FETCH_TIMEOUT_MS = 12000;
@@ -139,20 +139,20 @@ export async function inspectKodiSourceUrl(
 }
 
 // ---------------------------------------------------------------------------
-// Saimo — canais
+// SantsTV — canais
 // ---------------------------------------------------------------------------
 
-export interface SaimoChannelsResult {
+export interface SantsTVChannelsResult {
   items: MediaItem[];
   categories: import('../types/media').Category[];
   sourceUrl: string | null;
   errors: string[];
 }
 
-export async function fetchSaimoChannels(
+export async function fetchSantsTVChannels(
   channelsUrl: string
-): Promise<SaimoChannelsResult> {
-  const base = normalizeSaimoBaseUrl(channelsUrl, DEFAULT_SAIMO_CHANNELS_URL);
+): Promise<SantsTVChannelsResult> {
+  const base = normalizeSantsTVBaseUrl(channelsUrl, DEFAULT_SANTSTV_CHANNELS_URL);
   const candidates = /\.txt$/i.test(base)
     ? [base]
     : [`${base}catalogo.txt`, `${base}canais.txt`, base];
@@ -163,7 +163,7 @@ export async function fetchSaimoChannels(
   for (const url of candidates) {
     try {
       const text = await fetchText(url);
-      const parsed = parseSaimoChannelsTxt(text);
+      const parsed = parseSantsTVChannelsTxt(text);
       if (!parsed.items.length) continue;
       sourceUrl = url;
       for (const item of parsed.items) {
@@ -183,8 +183,8 @@ export async function fetchSaimoChannels(
   return { items, categories: [...catById.values()], sourceUrl, errors };
 }
 
-export async function fetchSaimoEpg(channelsUrl: string): Promise<Record<string, EPGProgram[]>> {
-  const base = normalizeSaimoBaseUrl(channelsUrl, DEFAULT_SAIMO_CHANNELS_URL);
+export async function fetchSantsTVEpg(channelsUrl: string): Promise<Record<string, EPGProgram[]>> {
+  const base = normalizeSantsTVBaseUrl(channelsUrl, DEFAULT_SANTSTV_CHANNELS_URL);
   const candidates = [`${base}epg.json`, `${base}guia.txt`];
   for (const url of candidates) {
     try {
@@ -199,10 +199,10 @@ export async function fetchSaimoEpg(channelsUrl: string): Promise<Record<string,
 }
 
 // ---------------------------------------------------------------------------
-// Saimo — VOD (filmes/séries por shards de letra)
+// SantsTV — VOD (filmes/séries por shards de letra)
 // ---------------------------------------------------------------------------
 
-export interface SaimoVodResult {
+export interface SantsTVVodResult {
   movies: MediaItem[];
   series: MediaItem[];
   categories: import('../types/media').Category[];
@@ -210,7 +210,7 @@ export interface SaimoVodResult {
 }
 
 function buildCatIds(tags: string[]): Record<string, string> {
-  const catIds: Record<string, string> = { 'Todos Saimo': 'cat-all' };
+  const catIds: Record<string, string> = { 'Todos SantsTV': 'cat-all' };
   for (const tag of tags) {
     catIds[tag] = `cat-${slugifyName(tag)}`;
   }
@@ -235,8 +235,8 @@ async function fetchShardText(
   return hit ? hit.text : null;
 }
 
-export async function fetchSaimoVod(vodUrl: string): Promise<SaimoVodResult> {
-  const base = normalizeSaimoBaseUrl(vodUrl, DEFAULT_SAIMO_VOD_URL);
+export async function fetchSantsTVVod(vodUrl: string): Promise<SantsTVVodResult> {
+  const base = normalizeSantsTVBaseUrl(vodUrl, DEFAULT_SANTSTV_VOD_URL);
   const errors: string[] = [];
   const movies: MediaItem[] = [];
   const series: MediaItem[] = [];
@@ -246,13 +246,13 @@ export async function fetchSaimoVod(vodUrl: string): Promise<SaimoVodResult> {
   if (!indiceHit) {
     return { movies, series, categories: [], errors: ['indice.txt do VOD não encontrado'] };
   }
-  const indice = parseSaimoIndiceTxt(indiceHit.text);
+  const indice = parseSantsTVIndiceTxt(indiceHit.text);
 
   let movieTags = new Map<string, string[]>();
   let seriesTags = new Map<string, string[]>();
   try {
     const catsText = await fetchText(`${base}categorias.txt`);
-    const cats = parseSaimoCategoriasTxt(catsText);
+    const cats = parseSantsTVCategoriasTxt(catsText);
     movieTags = cats.movieTags;
     seriesTags = cats.seriesTags;
   } catch (err) {
@@ -284,11 +284,11 @@ export async function fetchSaimoVod(vodUrl: string): Promise<SaimoVodResult> {
     jobs.push(async () => {
       const filmesText = await fetchShardText(base, shard.letter, 'filmes');
       if (filmesText) {
-        movies.push(...parseSaimoFilmesShard(filmesText, indice.baseMap, movieTags, shard.letter, catIds));
+        movies.push(...parseSantsTVFilmesShard(filmesText, indice.baseMap, movieTags, shard.letter, catIds));
       }
       const seriesText = await fetchShardText(base, shard.letter, 'series');
       if (seriesText) {
-        series.push(...parseSaimoSeriesShard(seriesText, seriesTags, shard.letter, catIds));
+        series.push(...parseSantsTVSeriesShard(seriesText, seriesTags, shard.letter, catIds));
       }
     });
   }
@@ -320,20 +320,20 @@ export async function fetchSaimoVod(vodUrl: string): Promise<SaimoVodResult> {
   };
 }
 
-/** Episódios de uma série Saimo (carregados a pedido no detalhe). */
-export async function fetchSaimoSeriesEpisodesFor(
+/** Episódios de uma série SantsTV (carregados a pedido no detalhe). */
+export async function fetchSantsTVSeriesEpisodesFor(
   item: MediaItem,
   vodUrl: string
-): Promise<Record<string, SaimoEpisode[]>> {
-  const base = normalizeSaimoBaseUrl(vodUrl, DEFAULT_SAIMO_VOD_URL);
+): Promise<Record<string, SantsTVEpisode[]>> {
+  const base = normalizeSantsTVBaseUrl(vodUrl, DEFAULT_SANTSTV_VOD_URL);
   const indiceHit = await firstOk([`${base}indice.txt`, `${base}index.txt`]);
   if (!indiceHit) return {};
-  const indice = parseSaimoIndiceTxt(indiceHit.text);
+  const indice = parseSantsTVIndiceTxt(indiceHit.text);
   const name = item.name || item.title || '';
   const letter = (name.trim().charAt(0) || '#').toUpperCase();
   const shardText = await fetchShardText(base, letter, 'series');
   if (!shardText) return {};
-  return parseSaimoSeriesEpisodes(shardText, name, String(item.year || ''), indice.baseMap);
+  return parseSantsTVSeriesEpisodes(shardText, name, String(item.year || ''), indice.baseMap);
 }
 
 // ---------------------------------------------------------------------------
@@ -392,7 +392,7 @@ export async function fetchEmbedTvCatalogs(): Promise<EmbedTvResult> {
 }
 
 // ---------------------------------------------------------------------------
-// Catálogo completo (Saimo + EmbedTV + fallback local)
+// Catálogo completo (SantsTV + EmbedTV + fallback local)
 // ---------------------------------------------------------------------------
 
 export interface LoadedCatalogs {
@@ -421,43 +421,43 @@ function mergeChannels(primary: MediaItem[], extra: MediaItem[]): MediaItem[] {
   return out;
 }
 
-export async function loadSaimoCatalogs(
+export async function loadSantsTVCatalogs(
   listSources: ListSourcesConfig
 ): Promise<LoadedCatalogs> {
   const errors: string[] = [];
   const loadedFrom: string[] = [];
 
-  const [saimoChannels, saimoVod, saimoEpg, embedTv] = await Promise.all([
-    fetchSaimoChannels(listSources.channelsUrl).catch((e) => {
+  const [santstvChannels, santstvVod, santstvEpg, embedTv] = await Promise.all([
+    fetchSantsTVChannels(listSources.channelsUrl).catch((e) => {
       errors.push(e instanceof Error ? e.message : String(e));
       return { items: [], categories: [], sourceUrl: null, errors: [] as string[] };
     }),
-    fetchSaimoVod(listSources.vodUrl).catch((e) => {
+    fetchSantsTVVod(listSources.vodUrl).catch((e) => {
       errors.push(e instanceof Error ? e.message : String(e));
       return { movies: [], series: [], categories: [], errors: [] as string[] };
     }),
-    fetchSaimoEpg(listSources.channelsUrl).catch(() => ({} as Record<string, EPGProgram[]>)),
+    fetchSantsTVEpg(listSources.channelsUrl).catch(() => ({} as Record<string, EPGProgram[]>)),
     fetchEmbedTvCatalogs().catch((e) => {
       errors.push(e instanceof Error ? e.message : String(e));
       return { channels: [], events: [], epg: {}, errors: [] as string[] };
     }),
   ]);
 
-  if (saimoChannels.items.length) loadedFrom.push('Saimo (canais)');
-  if (saimoVod.movies.length || saimoVod.series.length) loadedFrom.push('Saimo (VOD)');
+  if (santstvChannels.items.length) loadedFrom.push('SantsTV (canais)');
+  if (santstvVod.movies.length || santstvVod.series.length) loadedFrom.push('SantsTV (VOD)');
   if (embedTv.channels.length) loadedFrom.push('EmbedTV');
 
-  const channels = mergeChannels(saimoChannels.items, embedTv.channels);
+  const channels = mergeChannels(santstvChannels.items, embedTv.channels);
   const channelCategories = [
-    ...saimoChannels.categories,
+    ...santstvChannels.categories,
     ...embedTv.channels
       .map((c) => c.category_name)
       .filter((n, i, a): n is string => Boolean(n) && a.indexOf(n) === i)
-      .filter((n) => !saimoChannels.categories.some((c) => c.category_name === n))
+      .filter((n) => !santstvChannels.categories.some((c) => c.category_name === n))
       .map((n) => ({ category_id: slugifyName(n), category_name: n, parent_id: 0 })),
   ];
 
-  const epgMap: Record<string, EPGProgram[]> = { ...buildFallbackEPGMap(), ...saimoEpg, ...embedTv.epg };
+  const epgMap: Record<string, EPGProgram[]> = { ...buildFallbackEPGMap(), ...santstvEpg, ...embedTv.epg };
   const channelDB = new Map<string, ChannelDBRecord>();
   for (const ch of channels) {
     const id = String(ch.stream_id || ch.id || slugifyName(ch.name || ''));
@@ -472,7 +472,7 @@ export async function loadSaimoCatalogs(
   const fallbackUsed = !channels.length;
   const finalChannels = fallbackUsed ? getFallbackChannels().items : channels;
   const finalCategories = fallbackUsed ? getFallbackChannels().categories : channelCategories;
-  if (fallbackUsed) loadedFrom.push('fallback local (Saimo/EmbedTV sem resposta)');
+  if (fallbackUsed) loadedFrom.push('fallback local (SantsTV/EmbedTV sem resposta)');
 
   const catalogs: CatalogMap = {
     canais: {
@@ -482,16 +482,16 @@ export async function loadSaimoCatalogs(
       error: fallbackUsed ? 'Listas remotas sem resposta; a usar canais de reserva.' : null,
     },
     filmes: {
-      categories: saimoVod.categories,
-      items: saimoVod.movies,
+      categories: santstvVod.categories,
+      items: santstvVod.movies,
       loaded: true,
-      error: saimoVod.movies.length ? null : 'Nenhum filme carregado do VOD Saimo.',
+      error: santstvVod.movies.length ? null : 'Nenhum filme carregado do VOD SantsTV.',
     },
     series: {
-      categories: saimoVod.categories,
-      items: saimoVod.series,
+      categories: santstvVod.categories,
+      items: santstvVod.series,
       loaded: true,
-      error: saimoVod.series.length ? null : 'Nenhuma série carregada do VOD Saimo.',
+      error: santstvVod.series.length ? null : 'Nenhuma série carregada do VOD SantsTV.',
     },
     kids: { categories: [], items: [], loaded: true, error: null },
   };
@@ -514,8 +514,8 @@ export async function loadSaimoCatalogs(
 export function resolveItemSources(item: MediaItem | null | undefined): StreamSource[] {
   if (!item) return [];
   let sources: StreamSource[] = [];
-  if (Array.isArray(item.saimo_sources) && item.saimo_sources.length) {
-    sources = item.saimo_sources.map((s, i) => ({
+  if (Array.isArray(item.santstv_sources) && item.santstv_sources.length) {
+    sources = item.santstv_sources.map((s, i) => ({
       ...s,
       label: s.label || `Fonte ${i + 1}`,
       kind: 'video' as const,

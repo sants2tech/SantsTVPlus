@@ -131,7 +131,7 @@ test('parseEPGJSON parses embedtv.cc epg_all array format and infers stop times'
   assert.equal(parseEPGDate(list[1].stop), Date.UTC(2026, 10, 19, 17, 30, 0));
 });
 
-test('parseEPGJSON parses Saimo { g: { slug: [[startSec, stopSec, title, desc]] } } format', () => {
+test('parseEPGJSON parses SantsTV { g: { slug: [[startSec, stopSec, title, desc]] } } format', () => {
   const t1 = Math.floor(Date.UTC(2026, 11, 8, 15, 0, 0) / 1000);
   const t2 = Math.floor(Date.UTC(2026, 11, 8, 16, 0, 0) / 1000);
   const parsed = parseEPGJSON({

@@ -83,3 +83,11 @@ test('translateFirebaseAuthError maps common codes to clear Portuguese guidance'
   assert.match(translateFirebaseAuthError({ code: 'auth/operation-not-allowed' }), /Firebase Console/);
   assert.match(translateFirebaseAuthError({ code: 'auth/email-already-in-use' }), /cadastrado/);
 });
+
+test('translateFirebaseAuthError unauthorized-domain names the domain to authorise', () => {
+  const msg = translateFirebaseAuthError({ code: 'auth/unauthorized-domain' });
+  assert.match(msg, /Authorized domains/);
+  assert.match(msg, /Add domain/);
+  // O domínio exato a autorizar no Firebase Console.
+  assert.match(msg, /santstv-plus\.vercel\.app/);
+});

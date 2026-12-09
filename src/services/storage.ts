@@ -5,7 +5,7 @@ import type {
   RecentChannel,
   StremioAddonConfig,
 } from '../types/media';
-import { DEFAULT_SAIMO_CHANNELS_URL, DEFAULT_SAIMO_VOD_URL } from '../utils/saimoParser';
+import { DEFAULT_SANTSTV_CHANNELS_URL, DEFAULT_SANTSTV_VOD_URL } from '../utils/santstvParser';
 
 export const store = {
   get<T>(key: string, fallback: T): T {
@@ -78,8 +78,8 @@ export function loadListSources(uid?: string | null): ListSourcesConfig {
     null
   );
   return {
-    channelsUrl: cfg?.channelsUrl?.trim() || DEFAULT_SAIMO_CHANNELS_URL,
-    vodUrl: cfg?.vodUrl?.trim() || DEFAULT_SAIMO_VOD_URL,
+    channelsUrl: cfg?.channelsUrl?.trim() || DEFAULT_SANTSTV_CHANNELS_URL,
+    vodUrl: cfg?.vodUrl?.trim() || DEFAULT_SANTSTV_VOD_URL,
   };
 }
 

@@ -31,18 +31,18 @@ export interface StreamSource {
   kind?: 'video' | 'embed';
   /** Cabeçalho Referer exigido por algumas fontes protegidas. */
   referer?: string;
-  /** Idioma da fonte Saimo ('dub' | 'leg'). */
+  /** Idioma da fonte SantsTV ('dub' | 'leg'). */
   language?: string;
-  /** Qualidade declarada na lista Saimo ('FHD' | 'HD' | ...). */
+  /** Qualidade declarada na lista SantsTV ('FHD' | 'HD' | ...). */
   quality?: string;
-  /** User-Agent declarado na lista Saimo. */
+  /** User-Agent declarado na lista SantsTV. */
   userAgent?: string;
-  /** ClearKey DASH (KID:CHAVE hex) declarado na lista Saimo. */
+  /** ClearKey DASH (KID:CHAVE hex) declarado na lista SantsTV. */
   clearKey?: string;
 }
 
-/** Um episódio de série resolvido a partir de um shard Saimo. */
-export interface SaimoEpisode {
+/** Um episódio de série resolvido a partir de um shard SantsTV. */
+export interface SantsTVEpisode {
   season: string;
   episode: string;
   sources?: StreamSource[];
@@ -86,10 +86,10 @@ export interface MediaItem {
     timeStart?: string;
     timeEnd?: string;
   };
-  /** Fontes Saimo (canais e VOD), já ordenadas: https sem referer primeiro. */
-  saimo_sources?: StreamSource[];
-  /** Parte da série Saimo (0 = parte única / primeira). */
-  saimo_part?: number;
+  /** Fontes SantsTV (canais e VOD), já ordenadas: https sem referer primeiro. */
+  santstv_sources?: StreamSource[];
+  /** Parte da série SantsTV (0 = parte única / primeira). */
+  santstv_part?: number;
   /** Slug usado para casar o canal com o guia EPG. */
   epg_slug?: string;
   addon_id?: string;
@@ -104,8 +104,8 @@ export interface MediaItem {
   _resumeTitle?: string;
   _srcType?: 'movie' | 'series' | 'tv';
   _srcId?: string;
-  /** Episódios carregados a pedido (séries Saimo). */
-  episodes?: Record<string, SaimoEpisode[]>;
+  /** Episódios carregados a pedido (séries SantsTV). */
+  episodes?: Record<string, SantsTVEpisode[]>;
 }
 
 export interface Category {

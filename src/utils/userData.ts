@@ -279,8 +279,16 @@ export function translateFirebaseAuthError(error: unknown): string {
       return 'Já existe uma conta com este e-mail usando outro método de login.';
     case 'auth/operation-not-allowed':
       return 'Este método de login ainda precisa ser ativado no Firebase Console (Authentication → Sign-in method).';
-    case 'auth/unauthorized-domain':
-      return 'Este domínio precisa ser autorizado no Firebase Console (Authentication → Settings → Authorized domains).';
+    case 'auth/unauthorized-domain': {
+      // Isto não se resolve por código: o domínio tem de ser autorizado no
+      // Firebase Console (ver o relatório). Incluímos o domínio real para o
+      // utilizador saber exatamente o que adicionar.
+      const host =
+        typeof window !== 'undefined' && window.location?.hostname
+          ? window.location.hostname
+          : 'este domínio';
+      return `Este domínio (${host}) precisa ser autorizado no Firebase Console: Authentication → Settings → Authorized domains → Add domain → ${host}. Para este site, autorize santstv-plus.vercel.app (e também santstv-plus-sants8.vercel.app, se usar esse endereço). Depois de guardar, tente entrar novamente.`;
+    }
     case 'auth/network-request-failed':
       return 'Falha de conexão. Verifique sua internet e tente novamente.';
     default:

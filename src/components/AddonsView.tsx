@@ -28,7 +28,7 @@ import {
   inspectKodiSourceUrl,
   validateAndFetchStremioAddon,
 } from '../services/streamingApi';
-import { DEFAULT_SAIMO_CHANNELS_URL, DEFAULT_SAIMO_VOD_URL } from '../utils/saimoParser';
+import { DEFAULT_SANTSTV_CHANNELS_URL, DEFAULT_SANTSTV_VOD_URL } from '../utils/santstvParser';
 
 interface AddonsViewProps {
   listSources: ListSourcesConfig;
@@ -67,7 +67,7 @@ export const AddonsView: React.FC<AddonsViewProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AddonTab>('listas');
 
-  // Listas Saimo state
+  // Listas SantsTV state
   const [channelsUrlInput, setChannelsUrlInput] = useState(listSources.channelsUrl);
   const [vodUrlInput, setVodUrlInput] = useState(listSources.vodUrl);
 
@@ -98,17 +98,17 @@ export const AddonsView: React.FC<AddonsViewProps> = ({
       channelsUrl: channelsUrlInput.trim(),
       vodUrl: vodUrlInput.trim(),
     });
-    setFeedback({ type: 'ok', text: 'Fontes Saimo atualizadas e recarregando catálogo.' });
+    setFeedback({ type: 'ok', text: 'Fontes SantsTV atualizadas e recarregando catálogo.' });
   };
 
   const handleResetLists = () => {
-    setChannelsUrlInput(DEFAULT_SAIMO_CHANNELS_URL);
-    setVodUrlInput(DEFAULT_SAIMO_VOD_URL);
+    setChannelsUrlInput(DEFAULT_SANTSTV_CHANNELS_URL);
+    setVodUrlInput(DEFAULT_SANTSTV_VOD_URL);
     onSaveListSources({
-      channelsUrl: DEFAULT_SAIMO_CHANNELS_URL,
-      vodUrl: DEFAULT_SAIMO_VOD_URL,
+      channelsUrl: DEFAULT_SANTSTV_CHANNELS_URL,
+      vodUrl: DEFAULT_SANTSTV_VOD_URL,
     });
-    setFeedback({ type: 'ok', text: 'Fontes padrão Saimo restauradas.' });
+    setFeedback({ type: 'ok', text: 'Fontes padrão SantsTV restauradas.' });
   };
 
   const handleInstallStremio = async (rawUrl: string) => {
@@ -268,7 +268,7 @@ export const AddonsView: React.FC<AddonsViewProps> = ({
               Addons e Listas
             </h1>
             <p className="text-xs text-[#8E9BB8] mt-0.5">
-              Configure fontes Saimo e instale addons do Stremio ou Kodi diretamente no app.
+              Configure fontes SantsTV e instale addons do Stremio ou Kodi diretamente no app.
             </p>
           </div>
           <div className="text-xs text-[#8E9BB8] tabular-nums">
@@ -293,7 +293,7 @@ export const AddonsView: React.FC<AddonsViewProps> = ({
             }`}
           >
             <Tv className="w-3.5 h-3.5" />
-            <span>Listas Saimo</span>
+            <span>Listas SantsTV</span>
           </button>
 
           <button
@@ -350,7 +350,7 @@ export const AddonsView: React.FC<AddonsViewProps> = ({
             </div>
           )}
 
-          {/* TAB 1: LISTAS SAIMO */}
+          {/* TAB 1: LISTAS SANTSTV */}
           {activeTab === 'listas' && (
             <form
               onSubmit={handleSaveLists}
@@ -361,19 +361,19 @@ export const AddonsView: React.FC<AddonsViewProps> = ({
                   Fontes Principais (Canais, EPG, Filmes e Séries)
                 </h2>
                 <p className="text-xs text-[#8E9BB8] mt-1">
-                  Conectado por padrão às listas Saimo com grade EPG e catálogo completo de filmes e séries.
+                  Conectado por padrão às listas SantsTV com grade EPG e catálogo completo de filmes e séries.
                 </p>
               </div>
 
               <div>
                 <label
-                  htmlFor="saimo-channels-url"
+                  htmlFor="santstv-channels-url"
                   className="block text-xs font-semibold text-[#C8D2EA] mb-1.5"
                 >
                   Lista de Canais ao Vivo &amp; EPG
                 </label>
                 <input
-                  id="saimo-channels-url"
+                  id="santstv-channels-url"
                   type="url"
                   value={channelsUrlInput}
                   onChange={(e) => setChannelsUrlInput(e.target.value)}
@@ -384,13 +384,13 @@ export const AddonsView: React.FC<AddonsViewProps> = ({
 
               <div>
                 <label
-                  htmlFor="saimo-vod-url"
+                  htmlFor="santstv-vod-url"
                   className="block text-xs font-semibold text-[#C8D2EA] mb-1.5"
                 >
                   Lista de Filmes e Séries
                 </label>
                 <input
-                  id="saimo-vod-url"
+                  id="santstv-vod-url"
                   type="url"
                   value={vodUrlInput}
                   onChange={(e) => setVodUrlInput(e.target.value)}
@@ -413,7 +413,7 @@ export const AddonsView: React.FC<AddonsViewProps> = ({
                   className="h-10 px-4 rounded-xl bg-[#17213B] hover:bg-[#212F54] text-[#C8D2EA] hover:text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Restaurar padrão Saimo</span>
+                  <span>Restaurar padrão SantsTV</span>
                 </button>
               </div>
             </form>

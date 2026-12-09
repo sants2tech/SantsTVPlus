@@ -25,13 +25,13 @@ npm run lint     # tsc --noEmit
 
 ## Fontes de catálogo (só dados reais)
 
-- **Saimo** (padrão): canais em `https://canais-saimo.pages.dev/`
+- **SantsTV** (padrão): canais em `https://canais-saimo.pages.dev/`
   (`catalogo.txt`), VOD em `https://filmes-saimo.pages.dev/` (`indice.txt`,
   `categorias.txt`, shards por letra), EPG em `epg.json`. As URLs podem ser
   alteradas em Addons → Listas.
 - **EmbedTV** (`/api/embedtv/channels`, `/events`, `/epg_all`) como
   complemento de canais/eventos ao vivo.
-- **Fallback local** (13 canais de teste) só quando Saimo e EmbedTV não
+- **Fallback local** (13 canais de teste) só quando SantsTV e EmbedTV não
   respondem.
 - **Addons**: zero pré-instalados. O utilizador adiciona addons Stremio por
   URL de manifesto e addons Kodi (repositório, addon único, ZIP ou M3U).
@@ -76,8 +76,8 @@ npm run lint     # tsc --noEmit
 src/App.tsx                  shell (navegação, catálogos, auth, player)
 src/components/              vistas intactas + PlayerModal/LiveTVGuide/
                              DetailModal/MiniLivePlayer reconstruídos
-src/services/streamingApi.ts Saimo + EmbedTV + addons (reconstruído)
-src/utils/saimoParser.ts     parser Saimo (reconstruído, testes intactos)
+src/services/streamingApi.ts SantsTV + EmbedTV + addons (reconstruído)
+src/utils/santstvParser.ts     parser SantsTV (reconstruído, testes intactos)
 src/utils/streamProxy.ts     ajudante http->https (reconstruído)
 api/                         funções serverless Vercel (/api/*)
 server.ts                    Express p/ dev local (EmbedTV + proxy)

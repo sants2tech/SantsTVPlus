@@ -240,7 +240,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* Addons & Lists */}
           <div className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-[#11182A] border border-white/[0.08]">
             <div>
-              <div className="text-sm font-semibold text-white">Addons e Listas (Saimo, Stremio e Kodi)</div>
+              <div className="text-sm font-semibold text-white">Addons e Listas (SantsTV, Stremio e Kodi)</div>
               <div className="text-xs text-[#8E9BB8] mt-0.5">
                 Configure as listas de canais/VOD e gerencie addons do Stremio e Kodi.
               </div>

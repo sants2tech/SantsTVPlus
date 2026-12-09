@@ -222,7 +222,7 @@ export function parseEPGJSON(data: unknown): Record<string, EPGProgram[]> {
     return epg;
   }
 
-  // Format 1.5: Saimo TV epg.json -> { v: 1, gerado: number, g: Record<string, Array<[number, number, string, string]>> }
+  // Format 1.5: epg.json do guia (formato do guia) -> { v: 1, gerado: number, g: Record<string, Array<[number, number, string, string]>> }
   if ('g' in data && (data as { g?: unknown }).g && typeof (data as { g?: unknown }).g === 'object') {
     const gMap = (data as { g: Record<string, unknown> }).g;
     Object.entries(gMap).forEach(([slug, entries]) => {
