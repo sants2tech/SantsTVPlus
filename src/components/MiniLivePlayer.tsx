@@ -11,7 +11,7 @@ import Hls from 'hls.js';
 import { Maximize2, Volume2, VolumeX, X } from 'lucide-react';
 import type { MediaItem } from '../types/media';
 import { itemName } from '../utils/catalog';
-import { proxyStreamUrl } from '../utils/streamProxy';
+import { extractProxiedUrl, proxyStreamUrl } from '../utils/streamProxy';
 
 export interface MiniLivePlayerProps {
   channel: MediaItem;
@@ -56,7 +56,10 @@ export const MiniLivePlayer: React.FC<MiniLivePlayerProps> = ({
     };
     video.addEventListener('playing', onPlaying);
     try {
-      if (/\.m3u8(\?|$)/i.test(finalUrl) && Hls.isSupported()) {
+      // A URL do proxy pode terminar em `&ref=`/`&ua=` (fonte protegida):
+      // testar o `.m3u8` na URL original, não na do proxy.
+      const underlying = extractProxiedUrl(finalUrl) || finalUrl;
+      if (/\.m3u8(\?|$)/i.test(underlying) && Hls.isSupported()) {
         const hls = new Hls({ maxBufferLength: 15 });
         hlsRef.current = hls;
         hls.loadSource(finalUrl);

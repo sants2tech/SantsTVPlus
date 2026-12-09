@@ -57,7 +57,7 @@ import {
 import type { Category, EPGProgram, EPGResult, MediaItem, MediaKind, StreamSource } from '../types/media';
 import { elapsedProgramPercent, formatEPGTime, getCurrentAndNextEPG, programTitleText } from '../utils/epg';
 import { itemId, itemImg, itemName } from '../utils/catalog';
-import { proxyStreamUrl } from '../utils/streamProxy';
+import { extractProxiedUrl, proxyStreamUrl } from '../utils/streamProxy';
 import { MediaImage } from './MediaImage';
 import { LiveTVGuide } from './LiveTVGuide';
 
@@ -394,7 +394,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       video.volume = 1;
       video.muted = false;
 
-      const isHls = /\.m3u8(\?|$)/i.test(playUrl);
+      // A URL do proxy pode terminar em `&ref=`/`&ua=` (fonte protegida):
+      // testar o `.m3u8` na URL original, não na do proxy.
+      const hlsCandidate = extractProxiedUrl(playUrl) || playUrl;
+      const isHls =
+        /\.m3u8(\?|$)/i.test(hlsCandidate) || /\.m3u8(\?|$)/i.test(source.url);
       try {
         if (isHls && Hls.isSupported()) {
           const hls = new Hls({ maxBufferLength: 30 });

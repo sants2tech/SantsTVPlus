@@ -49,7 +49,7 @@ import {
   parseSantsTVSeriesShard,
   slugifyName,
 } from '../utils/santstvParser';
-import { proxyStreamUrl } from '../utils/streamProxy';
+import { proxySourceUrl, proxyStreamUrl } from '../utils/streamProxy';
 
 const FETCH_TIMEOUT_MS = 12000;
 
@@ -510,7 +510,11 @@ export async function loadSantsTVCatalogs(
 // Fontes de reprodução de um item (http passa sempre pelo proxy)
 // ---------------------------------------------------------------------------
 
-/** Fontes ordenadas para o player; URLs http são reescritas para /api/proxy. */
+/**
+ * Fontes ordenadas para o player; URLs http são reescritas para
+ * /api/proxy — e fontes https protegidas (com referer/agente) também,
+ * com os cabeçalhos da fonte (proxySourceUrl).
+ */
 export function resolveItemSources(item: MediaItem | null | undefined): StreamSource[] {
   if (!item) return [];
   let sources: StreamSource[] = [];
@@ -528,7 +532,7 @@ export function resolveItemSources(item: MediaItem | null | undefined): StreamSo
   }
   return sources.map((s) => ({
     ...s,
-    url: proxyStreamUrl(s.url),
+    url: proxySourceUrl(s),
   }));
 }
 

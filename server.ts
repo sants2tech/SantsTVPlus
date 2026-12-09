@@ -3,7 +3,11 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { extractCleanEmbedHlsUrl } from './src/utils/embedtv';
-import { rewriteM3U8Playlist } from './src/utils/streamProxy';
+import {
+  rewriteM3U8Playlist,
+  validateProxyReferer,
+  validateProxyUserAgent,
+} from './src/utils/streamProxy';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,6 +97,10 @@ async function startServer() {
       res.status(400).json({ error: 'URL não permitida.' });
       return;
     }
+    // Cabeçalhos da fonte (fonte https protegida), validados — inválidos
+    // são ignorados, como na função serverless (api/proxy.ts).
+    const referer = validateProxyReferer(req.query.ref);
+    const userAgent = validateProxyUserAgent(req.query.ua);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
@@ -100,8 +108,10 @@ async function startServer() {
         signal: controller.signal,
         headers: {
           'User-Agent':
+            userAgent ||
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
           Accept: '*/*',
+          ...(referer ? { Referer: referer } : {}),
         },
       });
       if (!upstream.ok) {
@@ -117,7 +127,9 @@ async function startServer() {
         const text = await upstream.text();
         const origin = `${req.protocol}://${req.get('host')}`;
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-        res.status(200).send(rewriteM3U8Playlist(text, rawUrl, origin));
+        res
+          .status(200)
+          .send(rewriteM3U8Playlist(text, rawUrl, origin, { referer, userAgent }));
         return;
       }
       if (contentType) res.setHeader('Content-Type', contentType);

@@ -4,6 +4,15 @@
 // próprio proxy, para que vídeo http toque dentro da página https.
 // Sem ecrã de DNS 1.1.1.1, sem "página separada".
 //
+// 2026-12-09 — fontes https PROTEGIDAS (com `referer:` / `agente:` no
+// catálogo, ex.: CH 330 ESTADIO TNT SPORT 02 PPV, redeflixapi) também
+// passam pelo proxy: o cliente pede
+//   /api/proxy?url=<fonte>&ref=<referer>&ua=<user-agent>
+// e o proxy repassa esses cabeçalhos ao buscar playlist, segmentos e
+// chaves. `ref`/`ua` são validados aqui (URL http(s) pública; UA curto
+// sem CR/LF) — valores inválidos são ignorados, nunca 400; não se aceita
+// nenhum outro cabeçalho do cliente (sem SSRF/injeção de header).
+//
 // NOTA: esta função é autocontida de propósito — NÃO importar de ../src.
 // A Vercel compila api/*.ts para ESM e o import sem extensão de
 // '../src/utils/streamProxy' falhava no runtime com
@@ -12,7 +21,43 @@
 
 const PROXY_PATH = '/api/proxy';
 
-function proxyStreamUrl(rawUrl: string, base = ''): string {
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const MAX_REFERER_LENGTH = 512;
+const MAX_USER_AGENT_LENGTH = 256;
+
+const PRIVATE_HOST_REGEX =
+  /^(localhost|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|169\.254\.\d+\.\d+|::1|\[::1\]|.*\.local)$/i;
+
+interface SourceHeaders {
+  referer?: string | null;
+  userAgent?: string | null;
+}
+
+/** Referer válido: URL http(s) pública. Inválido → null (ignora-se). */
+function validateProxyReferer(value: unknown): string | null {
+  const raw = String(value ?? '').trim();
+  if (!raw || raw.length > MAX_REFERER_LENGTH) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (PRIVATE_HOST_REGEX.test(parsed.hostname.toLowerCase())) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** User-Agent válido: curto, só ASCII imprimível (sem CR/LF). */
+function validateProxyUserAgent(value: unknown): string | null {
+  const raw = String(value ?? '').trim();
+  if (!raw || raw.length > MAX_USER_AGENT_LENGTH) return null;
+  if (/[^\x20-\x7E]/.test(raw)) return null;
+  return raw;
+}
+
+function proxyStreamUrl(rawUrl: string, base = '', headers?: SourceHeaders): string {
   const url = String(rawUrl || '').trim();
   if (!url) return url;
   try {
@@ -21,10 +66,47 @@ function proxyStreamUrl(rawUrl: string, base = ''): string {
     return url;
   }
   const origin = String(base || '').replace(/\/+$/, '');
-  return `${origin}${PROXY_PATH}?url=${encodeURIComponent(url)}`;
+  let out = `${origin}${PROXY_PATH}?url=${encodeURIComponent(url)}`;
+  const ref = validateProxyReferer(headers?.referer);
+  const ua = validateProxyUserAgent(headers?.userAgent);
+  if (ref) out += `&ref=${encodeURIComponent(ref)}`;
+  if (ua) out += `&ua=${encodeURIComponent(ua)}`;
+  return out;
 }
 
-function rewritePlaylistLine(line: string, playlistUrl: string, base = ''): string {
+/**
+ * Com `headers` de fonte protegida, qualquer URL http/https absoluta
+ * passa pelo proxy com referer/agente; sem eles, só http (atual).
+ */
+function proxyResolvedUrl(resolved: string, base: string, headers?: SourceHeaders): string {
+  if (
+    headers &&
+    (validateProxyReferer(headers.referer) || validateProxyUserAgent(headers.userAgent))
+  ) {
+    try {
+      const protocol = new URL(resolved).protocol;
+      if (protocol === 'http:' || protocol === 'https:') {
+        const origin = String(base || '').replace(/\/+$/, '');
+        let out = `${origin}${PROXY_PATH}?url=${encodeURIComponent(resolved)}`;
+        const ref = validateProxyReferer(headers.referer);
+        const ua = validateProxyUserAgent(headers.userAgent);
+        if (ref) out += `&ref=${encodeURIComponent(ref)}`;
+        if (ua) out += `&ua=${encodeURIComponent(ua)}`;
+        return out;
+      }
+    } catch {
+      // cai no comportamento atual abaixo
+    }
+  }
+  return proxyStreamUrl(resolved, base);
+}
+
+function rewritePlaylistLine(
+  line: string,
+  playlistUrl: string,
+  base = '',
+  headers?: SourceHeaders
+): string {
   const trimmed = String(line || '').trim();
   if (!trimmed || trimmed.startsWith('#')) {
     const keyMatch = trimmed.match(/^(#EXT-X-KEY:[^]*?URI=")([^"]+)(".*)$/);
@@ -35,7 +117,7 @@ function rewritePlaylistLine(line: string, playlistUrl: string, base = ''): stri
       } catch {
         // mantém o valor original
       }
-      return `${keyMatch[1]}${proxyStreamUrl(resolved, base)}${keyMatch[3]}`;
+      return `${keyMatch[1]}${proxyResolvedUrl(resolved, base, headers)}${keyMatch[3]}`;
     }
     return line;
   }
@@ -45,18 +127,20 @@ function rewritePlaylistLine(line: string, playlistUrl: string, base = ''): stri
   } catch {
     // mantém o valor original
   }
-  return proxyStreamUrl(resolved, base);
+  return proxyResolvedUrl(resolved, base, headers);
 }
 
-function rewriteM3U8Playlist(playlistText: string, playlistUrl: string, base = ''): string {
+function rewriteM3U8Playlist(
+  playlistText: string,
+  playlistUrl: string,
+  base = '',
+  headers?: SourceHeaders
+): string {
   return String(playlistText || '')
     .split(/\r?\n/)
-    .map((line) => rewritePlaylistLine(line, playlistUrl, base))
+    .map((line) => rewritePlaylistLine(line, playlistUrl, base, headers))
     .join('\n');
 }
-
-const PRIVATE_HOST_REGEX =
-  /^(localhost|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|169\.254\.\d+\.\d+|::1|\[::1\]|.*\.local)$/i;
 
 function isAllowedTarget(raw: string): boolean {
   try {
@@ -87,6 +171,10 @@ export default async function handler(req: any, res: any): Promise<void> {
     res.status(400).json({ error: 'URL inválida ou não permitida.' });
     return;
   }
+  // Cabeçalhos da fonte, validados — inválidos são ignorados (fallback
+  // para o comportamento atual), nunca 400.
+  const referer = validateProxyReferer(req.query?.ref);
+  const userAgent = validateProxyUserAgent(req.query?.ua);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
@@ -94,9 +182,9 @@ export default async function handler(req: any, res: any): Promise<void> {
     const upstream = await fetch(rawUrl, {
       signal: controller.signal,
       headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'User-Agent': userAgent || DEFAULT_USER_AGENT,
         Accept: '*/*',
+        ...(referer ? { Referer: referer } : {}),
         ...(req.headers?.range ? { Range: String(req.headers.range) } : {}),
       },
     });
@@ -112,7 +200,9 @@ export default async function handler(req: any, res: any): Promise<void> {
     if (isPlaylist) {
       const text = await upstream.text();
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-      res.status(200).send(rewriteM3U8Playlist(text, rawUrl, originOf(req)));
+      res
+        .status(200)
+        .send(rewriteM3U8Playlist(text, rawUrl, originOf(req), { referer, userAgent }));
       return;
     }
     if (contentType) res.setHeader('Content-Type', contentType);
