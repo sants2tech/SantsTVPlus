@@ -116,6 +116,12 @@ import {
 } from './utils/tmdbCatalog';
 import { normalizeChannelName } from './utils/epg';
 import { isBackKey, isEditableElement } from './utils/spatialNav';
+import {
+  exitTizenApp,
+  isDuplicateTizenBack,
+  isTizenHWKeyBackEvent,
+  isTizenTV,
+} from './utils/tizenBack';
 import { resolveInitialBridgeQuery } from './utils/authBridge';
 import {
   addonServerKey,
@@ -1326,14 +1332,14 @@ export default function App(): React.ReactElement {
   // player em ecrã inteiro real, o navegador consome o primeiro Esc para
   // sair do fullscreen sem entregar a tecla à página — nesse caso é preciso
   // um segundo Voltar para fechar o player.
+  // Na Samsung Tizen, o mesmo toque no Voltar chega duas vezes: o evento
+  // `tizenhwkey` (keyName 'back') e o `keydown` keyCode 10009. O
+  // `tizenhwkey` marca a hora e o `keydown` seguinte é ignorado durante a
+  // janela de `isDuplicateTizenBack`, senão o Voltar corria duas vezes.
+  const lastTizenBackRef = useRef(0);
   useEffect(() => {
-    const onBackKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      const inField = isEditableElement(e.target as Element | null);
-      if (!isBackKey(e, inField)) return;
+    const doBack = () => {
       if (authModalOpen || pendingUser !== null) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
       if (closeConfirmOpen) {
         setCloseConfirmOpen(false);
         setCloseBlocked(false);
@@ -1358,8 +1364,28 @@ export default function App(): React.ReactElement {
       setCloseBlocked(false);
       setCloseConfirmOpen(true);
     };
+    const onBackKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const inField = isEditableElement(e.target as Element | null);
+      if (!isBackKey(e, inField)) return;
+      if (isDuplicateTizenBack(Date.now(), lastTizenBackRef.current)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      doBack();
+    };
+    const onTizenHWKey = (e: Event) => {
+      if (!isTizenHWKeyBackEvent(e)) return;
+      lastTizenBackRef.current = Date.now();
+      if (e.cancelable) e.preventDefault();
+      e.stopImmediatePropagation();
+      doBack();
+    };
     window.addEventListener('keydown', onBackKey, true);
-    return () => window.removeEventListener('keydown', onBackKey, true);
+    window.addEventListener('tizenhwkey', onTizenHWKey as EventListener, true);
+    return () => {
+      window.removeEventListener('keydown', onBackKey, true);
+      window.removeEventListener('tizenhwkey', onTizenHWKey as EventListener, true);
+    };
   }, [authModalOpen, pendingUser, closeConfirmOpen, playing, playerOverlayOpen, detail, view, selectView]);
 
   // --- Render ----------------------------------------------------------------
@@ -1838,19 +1864,21 @@ export default function App(): React.ReactElement {
               <>
                 <h2 className="font-display text-lg font-extrabold text-white">Deseja fechar o app?</h2>
                 <p className="text-sm text-[#8E9BB8] mt-2">
-                  O app vai ser fechado. Se o navegador não fechar esta aba sozinho, feche a aba
-                  manualmente.
+                  {isTizenTV()
+                    ? 'O app vai ser fechado na TV.'
+                    : 'O app vai ser fechado. Se o navegador não fechar esta aba sozinho, feche a aba manualmente.'}
                 </p>
                 <div className="flex gap-2 mt-5">
                   <button
                     type="button"
                     onClick={() => {
-                      // window.close() só fecha abas que o script abriu; nos
-                      // outros casos o navegador ignora o pedido em silêncio
-                      // — por isso mostramos a nota abaixo em vez de fingir
-                      // que fechou.
-                      window.close();
-                      setCloseBlocked(true);
+                      // Na TV Samsung, window.close() não faz nada — é a API
+                      // Tizen que fecha o app. No navegador mantém-se o
+                      // comportamento anterior (window.close() + aviso).
+                      if (!exitTizenApp()) {
+                        window.close();
+                        setCloseBlocked(true);
+                      }
                     }}
                     className="flex-1 px-4 py-2.5 rounded-xl bg-[#FF3B30] hover:bg-[#FF5A4E] text-white text-sm font-bold cursor-pointer"
                   >
