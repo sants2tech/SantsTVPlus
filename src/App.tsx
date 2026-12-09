@@ -68,6 +68,7 @@ import {
   loadRecentLiveChannels,
   loadStremioAddons,
   loadKodiAddons,
+  normalizeListSourceKind,
   saveKodiAddons,
   saveListSources,
   saveStremioAddons,
@@ -75,12 +76,20 @@ import {
   store,
 } from './services/storage';
 import {
+  emptyLoadedCatalogs,
   fetchJson,
   fetchSantsTVSeriesEpisodesFor,
+  fetchText,
   loadSantsTVCatalogs,
   resolveItemSources,
   resolveStremioSources,
 } from './services/streamingApi';
+import {
+  fetchXtreamCatalogs,
+  fetchXtreamSeriesEpisodes,
+  isXtreamConfigured,
+} from './services/xtreamApi';
+import { parseM3uList } from './utils/m3uParser';
 import { parseM3UPlaylist } from './utils/addonManager';
 import {
   dailyHighlights,
@@ -116,6 +125,16 @@ const EMPTY_CATALOGS: CatalogMap = {
   series: { categories: [], items: [], loaded: false, error: null },
   kids: { categories: [], items: [], loaded: false, error: null },
 };
+
+/** Põe a mesma mensagem de erro nas secções vazias (nunca por cima de conteúdo carregado). */
+function withSectionErrors(catalogs: CatalogMap, message: string): CatalogMap {
+  return {
+    canais: { ...catalogs.canais, error: catalogs.canais.items.length ? catalogs.canais.error : message },
+    filmes: { ...catalogs.filmes, error: catalogs.filmes.items.length ? catalogs.filmes.error : message },
+    series: { ...catalogs.series, error: catalogs.series.items.length ? catalogs.series.error : message },
+    kids: catalogs.kids,
+  };
+}
 
 interface PlayingState {
   item: MediaItem;
@@ -266,16 +285,100 @@ export default function App(): React.ReactElement {
   }, []);
 
   // --- Catálogos -------------------------------------------------------------
+  // Fonte da lista ativa (Configurações › Fonte da lista): 'saimo' usa as
+  // listas SantsTV + EmbedTV e mistura os addons do utilizador (o
+  // comportamento de sempre); qualquer outra fonte SUBSTITUI a SantsTV —
+  // o conteúdo vem SÓ dessa fonte, nunca misturado com a lista Saimo.
   const reloadCatalogs = useCallback(async () => {
     setLoadingCatalogs(true);
     try {
-      const loaded = await loadSantsTVCatalogs(listSources);
+      const kind = normalizeListSourceKind(listSources.sourceKind);
+
+      // --- Xtream Codes ------------------------------------------------------
+      if (kind === 'xtream') {
+        const cfg = listSources.xtream;
+        if (!isXtreamConfigured(cfg)) {
+          const msg =
+            'Xtream Codes sem configuração. Informe o servidor, o usuário e a senha em Configurações › Fonte da lista.';
+          setCatalogs(withSectionErrors(emptyLoadedCatalogs().catalogs, msg));
+          setEpgMap({});
+          setEvents([]);
+          setCatalogError(msg);
+          return;
+        }
+        const xt = await fetchXtreamCatalogs(cfg);
+        setCatalogs({
+          canais: {
+            categories: xt.channelCategories,
+            items: xt.channels,
+            loaded: true,
+            error: xt.channels.length ? null : 'Nenhum canal ao vivo encontrado no Xtream.',
+          },
+          filmes: {
+            categories: xt.movieCategories,
+            items: xt.movies,
+            loaded: true,
+            error: xt.movies.length ? null : 'Nenhum filme encontrado no Xtream.',
+          },
+          series: {
+            categories: xt.seriesCategories,
+            items: xt.series,
+            loaded: true,
+            error: xt.series.length ? null : 'Nenhuma série encontrada no Xtream.',
+          },
+          kids: { categories: [], items: [], loaded: true, error: null },
+        });
+        // EPG do Xtream (xmltv.php) ainda não está ligado ao guia.
+        setEpgMap({});
+        setEvents([]);
+        setCatalogError(xt.errors.length ? xt.errors[0] : null);
+        return;
+      }
+
+      // --- Lista m3u ---------------------------------------------------------
+      if (kind === 'm3u') {
+        const url = (listSources.m3uUrl || '').trim();
+        if (!url) {
+          const msg =
+            'Lista m3u sem URL. Informe a URL da lista em Configurações › Fonte da lista.';
+          setCatalogs(withSectionErrors(emptyLoadedCatalogs().catalogs, msg));
+          setEpgMap({});
+          setEvents([]);
+          setCatalogError(msg);
+          return;
+        }
+        const text = await fetchText(url, 15000);
+        const parsed = parseM3uList(text);
+        const m3uNote = 'A lista m3u só traz canais ao vivo (sem filmes, séries nem guia).';
+        setCatalogs({
+          canais: {
+            categories: parsed.categories,
+            items: parsed.channels,
+            loaded: true,
+            error: parsed.channels.length ? null : 'A lista m3u não trouxe nenhum canal.',
+          },
+          filmes: { categories: [], items: [], loaded: true, error: m3uNote },
+          series: { categories: [], items: [], loaded: true, error: m3uNote },
+          kids: { categories: [], items: [], loaded: true, error: null },
+        });
+        setEpgMap({});
+        setEvents([]);
+        setCatalogError(parsed.channels.length ? null : 'A lista m3u não trouxe nenhum canal.');
+        return;
+      }
+
+      // --- SantsTV (Saimo) / Addons Stremio / Addons Kodi --------------------
+      // Com a fonte ativa em 'stremio' ou 'kodi', a SantsTV nem é carregada:
+      // o conteúdo vem só dos addons escolhidos.
+      const loaded = kind === 'saimo' ? await loadSantsTVCatalogs(listSources) : emptyLoadedCatalogs();
       let merged = loaded.catalogs;
+      const useStremio = kind === 'saimo' || kind === 'stremio';
+      const useKodi = kind === 'saimo' || kind === 'kodi';
       // Addons do utilizador: catálogos Stremio + playlists Kodi (M3U).
       const addonMovies: MediaItem[] = [];
       const addonSeries: MediaItem[] = [];
       const addonChannels: MediaItem[] = [];
-      for (const addon of stremioAddons.filter((a) => a.enabled)) {
+      for (const addon of stremioAddons.filter((a) => useStremio && a.enabled)) {
         for (const cat of addon.catalogs) {
           if (cat.type !== 'movie' && cat.type !== 'series') continue;
           try {
@@ -309,7 +412,7 @@ export default function App(): React.ReactElement {
           }
         }
       }
-      for (const addon of kodiAddons.filter((a) => a.enabled && a.embeddedPlaylist)) {
+      for (const addon of kodiAddons.filter((a) => useKodi && a.enabled && a.embeddedPlaylist)) {
         try {
           const parsed = parseM3UPlaylist(addon.embeddedPlaylist || '', addon.name, addon.id);
           addonChannels.push(...parsed.channels);
@@ -326,10 +429,30 @@ export default function App(): React.ReactElement {
           series: { ...merged.series, items: [...merged.series.items, ...addonSeries] },
         };
       }
+      // Estados vazios claros quando a fonte ativa é só addons.
+      const totalItems =
+        merged.canais.items.length + merged.filmes.items.length + merged.series.items.length;
+      if (kind === 'stremio' && !stremioAddons.some((a) => a.enabled)) {
+        const msg =
+          'Nenhum addon Stremio ativo. Ative um addon em Configurações › Fonte da lista › Addons Stremio.';
+        merged = withSectionErrors(merged, msg);
+        setCatalogError(msg);
+      } else if (kind === 'kodi' && !kodiAddons.some((a) => a.enabled && a.embeddedPlaylist)) {
+        const msg =
+          'Nenhum addon Kodi com lista. Adicione um addon Kodi com playlist em Configurações › Fonte da lista › Addons Kodi.';
+        merged = withSectionErrors(merged, msg);
+        setCatalogError(msg);
+      } else if ((kind === 'stremio' || kind === 'kodi') && totalItems === 0) {
+        const msg =
+          'Os addons ativos não devolveram conteúdo. Verifique os addons em Configurações › Fonte da lista.';
+        merged = withSectionErrors(merged, msg);
+        setCatalogError(msg);
+      } else {
+        setCatalogError(loaded.errors.length ? loaded.errors[0] : null);
+      }
       setCatalogs(merged);
       setEpgMap(loaded.epgMap);
       setEvents(loaded.events);
-      setCatalogError(loaded.errors.length ? loaded.errors[0] : null);
     } catch (err) {
       setCatalogError(err instanceof Error ? err.message : 'Falha ao carregar o catálogo.');
     } finally {
@@ -659,11 +782,20 @@ export default function App(): React.ReactElement {
 
   const loadDetailEpisodes = useCallback(
     async (item: MediaItem) => {
-      const eps = await fetchSantsTVSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
+      let eps: Record<string, SantsTVEpisode[]> = {};
+      if (normalizeListSourceKind(listSources.sourceKind) === 'xtream' && listSources.xtream) {
+        // Episódios Xtream: get_series_info do painel.
+        eps = await fetchXtreamSeriesEpisodes(
+          listSources.xtream,
+          String(item._srcId || item.series_id || '')
+        ).catch(() => ({}));
+      } else {
+        eps = await fetchSantsTVSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
+      }
       setDetailEpisodes(eps);
       setDetail((d) => (d ? { ...d, item: { ...d.item, episodes: eps } } : d));
     },
-    [listSources.vodUrl]
+    [listSources]
   );
 
   const selectView = useCallback((next: NavView, focus?: 'general' | 'parental') => {
@@ -774,12 +906,9 @@ export default function App(): React.ReactElement {
               items={visibleChannels.slice(0, 16)}
               view="canais"
               variant="channel"
-              favoriteIds={favoriteIds}
               epgByChannelId={epgByChannelId}
               onSeeAll={() => selectView('canais')}
               onOpenItem={(item) => openDetail(item, 'canais')}
-              onToggleFavorite={toggleFavorite}
-              onToggleBlock={toggleBlock}
             />
             {historyItems.length > 0 && (
               <ContentRail
@@ -787,10 +916,7 @@ export default function App(): React.ReactElement {
                 items={historyItems}
                 view="filmes"
                 variant="history"
-                favoriteIds={favoriteIds}
                 onOpenItem={(item, v) => openDetail(item, v)}
-                onToggleFavorite={toggleFavorite}
-                onToggleBlock={toggleBlock}
                 onRemoveHistory={(id) => {
                   const list = historyItemsRef.current.filter((h) => itemId(h) !== id);
                   historyItemsRef.current = list;
@@ -805,32 +931,23 @@ export default function App(): React.ReactElement {
               items={highlights.map((h) => h.item)}
               view="filmes"
               variant="poster"
-              favoriteIds={favoriteIds}
               onOpenItem={(item, v) => openDetail(item, v)}
-              onToggleFavorite={toggleFavorite}
-              onToggleBlock={toggleBlock}
             />
             <ContentRail
               title="Filmes"
               items={visibleMovies.slice(0, 16)}
               view="filmes"
               variant="poster"
-              favoriteIds={favoriteIds}
               onSeeAll={() => selectView('filmes')}
               onOpenItem={(item) => openDetail(item, 'filmes')}
-              onToggleFavorite={toggleFavorite}
-              onToggleBlock={toggleBlock}
             />
             <ContentRail
               title="Séries"
               items={visibleSeries.slice(0, 16)}
               view="series"
               variant="poster"
-              favoriteIds={favoriteIds}
               onSeeAll={() => selectView('series')}
               onOpenItem={(item) => openDetail(item, 'series')}
-              onToggleFavorite={toggleFavorite}
-              onToggleBlock={toggleBlock}
             />
           </div>
         )}
@@ -875,14 +992,11 @@ export default function App(): React.ReactElement {
                     ? 'Nenhum lançamento deste tipo no catálogo ainda. Tente outra categoria.'
                     : 'Nada por aqui ainda.'
               }
-              favoriteIds={favoriteIds}
               hasMoreRemote={tmdbBrowse?.hasMore}
               loadingRemote={tmdbBrowse?.loading}
               onLoadMoreRemote={tmdbBrowse?.loadMore}
               onSelectCategory={(catId) => setSelectedCategoryId(catId)}
               onOpenItem={(item, v) => openDetail(item, v)}
-              onToggleFavorite={toggleFavorite}
-              onToggleBlock={toggleBlock}
               onRetry={() => void reloadCatalogs()}
             />
           </div>
@@ -914,11 +1028,8 @@ export default function App(): React.ReactElement {
               loaded
               error={null}
               emptyMessage="Ainda não há favoritos. Toque no coração de um título para o guardar aqui."
-              favoriteIds={favoriteIds}
               onSelectCategory={() => undefined}
               onOpenItem={(item, v) => openDetail(item, item._view || v)}
-              onToggleFavorite={toggleFavorite}
-              onToggleBlock={toggleBlock}
             />
           </div>
         )}
@@ -1083,6 +1194,13 @@ export default function App(): React.ReactElement {
             }}
             onReloadAll={() => void reloadCatalogs()}
             onOpenAddons={() => selectView('addons')}
+            listSources={listSources}
+            stremioAddons={stremioAddons}
+            kodiAddons={kodiAddons}
+            onSaveListSources={(cfg) => {
+              setListSources(cfg);
+              saveListSources(uidRef.current, cfg);
+            }}
             servers={servers}
             disabledServers={disabledServers}
             onToggleServer={toggleServer}

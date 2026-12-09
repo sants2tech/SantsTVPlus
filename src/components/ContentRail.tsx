@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { ChevronLeft, ChevronRight, Lock, Play, Star, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Play, X } from 'lucide-react';
 import type { EPGResult, MediaItem, MediaKind } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import { useEnrichedItems } from '../utils/posterCache';
@@ -12,12 +12,9 @@ interface ContentRailProps {
   items: MediaItem[];
   view: MediaKind;
   variant?: 'poster' | 'channel' | 'history';
-  favoriteIds: string[];
   epgByChannelId?: Record<string, EPGResult | null>;
   onSeeAll?: () => void;
   onOpenItem: (item: MediaItem, view: MediaKind) => void;
-  onToggleFavorite: (item: MediaItem, view: MediaKind) => void;
-  onToggleBlock: (item: MediaItem, view: MediaKind) => void;
   onRemoveHistory?: (id: string) => void;
 }
 
@@ -26,12 +23,9 @@ export const ContentRail: React.FC<ContentRailProps> = ({
   items,
   view,
   variant = 'poster',
-  favoriteIds,
   epgByChannelId = {},
   onSeeAll,
   onOpenItem,
-  onToggleFavorite,
-  onToggleBlock,
   onRemoveHistory,
 }) => {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -85,7 +79,6 @@ export const ContentRail: React.FC<ContentRailProps> = ({
             const name = itemName(item);
             const img = itemImg(item);
             const actualView = item._view || view;
-            const isFav = favoriteIds.includes(id);
 
             if (variant === 'channel') {
               const epg = epgByChannelId[id];
@@ -247,39 +240,6 @@ export const ContentRail: React.FC<ContentRailProps> = ({
                     </div>
                   </div>
                 </button>
-
-                <div className="touch-card-actions absolute top-2 right-2 z-10 flex gap-1.5 opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity">
-                  <button
-                    type="button"
-                    data-nav-secondary="true"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleFavorite(item, actualView);
-                    }}
-                    aria-label={isFav ? `Remover ${name} dos favoritos` : `Favoritar ${name}`}
-                    title={isFav ? 'Remover dos favoritos' : 'Favoritar'}
-                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                      isFav
-                        ? 'bg-[#286BFF] text-white'
-                        : 'bg-[#080B16]/85 hover:bg-[#286BFF] text-white'
-                    }`}
-                  >
-                    <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
-                  </button>
-                  <button
-                    type="button"
-                    data-nav-secondary="true"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleBlock(item, actualView);
-                    }}
-                    aria-label={`Bloquear ${name}`}
-                    title="Bloquear (Controle dos Pais)"
-                    className="w-8 h-8 rounded-full bg-[#080B16]/85 hover:bg-[#286BFF] text-white flex items-center justify-center transition-colors cursor-pointer"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                  </button>
-                </div>
               </div>
             );
           })}

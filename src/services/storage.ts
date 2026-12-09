@@ -77,10 +77,38 @@ export function loadListSources(uid?: string | null): ListSourcesConfig {
     scopedKey(uid, STORAGE_KEYS.LIST_SOURCES),
     null
   );
+  const xtream = cfg?.xtream;
   return {
     channelsUrl: cfg?.channelsUrl?.trim() || DEFAULT_SANTSTV_CHANNELS_URL,
     vodUrl: cfg?.vodUrl?.trim() || DEFAULT_SANTSTV_VOD_URL,
+    sourceKind: normalizeListSourceKind(cfg?.sourceKind),
+    xtream:
+      xtream && typeof xtream === 'object'
+        ? {
+            host: String(xtream.host || '').trim(),
+            username: String(xtream.username || '').trim(),
+            password: String(xtream.password || ''),
+          }
+        : undefined,
+    m3uUrl: cfg?.m3uUrl?.trim() || undefined,
   };
+}
+
+/** Valida a fonte da lista; qualquer valor desconhecido volta para 'saimo'. */
+export function normalizeListSourceKind(raw: unknown): import('../types/media').ListSourceKind {
+  const value = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (
+    value === 'saimo' ||
+    value === 'stremio' ||
+    value === 'kodi' ||
+    value === 'xtream' ||
+    value === 'm3u'
+  ) {
+    return value;
+  }
+  return 'saimo';
 }
 
 export function saveListSources(uid: string | null | undefined, cfg: ListSourcesConfig): void {

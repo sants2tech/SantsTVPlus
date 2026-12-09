@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Lock, Play, Star } from 'lucide-react';
+import { Play } from 'lucide-react';
 import type { Category, MediaItem, MediaKind } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import { useEnrichedItems } from '../utils/posterCache';
@@ -18,15 +18,12 @@ interface MediaGridProps {
   loaded: boolean;
   error: string | null;
   emptyMessage: string;
-  favoriteIds: string[];
   /** Categorias TMDB (Lançamentos/género): há mais páginas no servidor. */
   hasMoreRemote?: boolean;
   loadingRemote?: boolean;
   onLoadMoreRemote?: () => void;
   onSelectCategory: (catId: string | null) => void;
   onOpenItem: (item: MediaItem, view: MediaKind) => void;
-  onToggleFavorite: (item: MediaItem, view: MediaKind) => void;
-  onToggleBlock: (item: MediaItem, view: MediaKind) => void;
   onRetry?: () => void;
 }
 
@@ -41,14 +38,11 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
   loaded,
   error,
   emptyMessage,
-  favoriteIds,
   hasMoreRemote,
   loadingRemote,
   onLoadMoreRemote,
   onSelectCategory,
   onOpenItem,
-  onToggleFavorite,
-  onToggleBlock,
   onRetry,
 }) => {
   const [visibleCount, setVisibleCount] = useState(48);
@@ -200,7 +194,6 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
               const name = itemName(item);
               const img = itemImg(item);
               const view = item._view || defaultView;
-              const isFav = favoriteIds.includes(id);
 
               return (
                 <div key={`${view}:${id}`} className="relative group">
@@ -254,37 +247,6 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
                       </div>
                     </div>
                   </button>
-
-                  <div className="touch-card-actions absolute top-2 right-2 z-10 flex gap-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                    <button
-                      type="button"
-                      data-nav-secondary="true"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleFavorite(item, view);
-                      }}
-                      aria-label={isFav ? `Remover ${name} dos favoritos` : `Favoritar ${name}`}
-                      className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                        isFav
-                          ? 'bg-[#286BFF] text-white'
-                          : 'bg-[#080B16]/85 hover:bg-[#286BFF] text-white'
-                      }`}
-                    >
-                      <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
-                    </button>
-                    <button
-                      type="button"
-                      data-nav-secondary="true"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleBlock(item, view);
-                      }}
-                      aria-label={`Bloquear ${name}`}
-                      className="w-8 h-8 rounded-full bg-[#080B16]/85 hover:bg-[#286BFF] text-white flex items-center justify-center transition-colors cursor-pointer"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
                 </div>
               );
             })}

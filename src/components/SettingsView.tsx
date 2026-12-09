@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Download,
+  List,
   Lock,
   LogIn,
   LogOut,
@@ -13,11 +14,24 @@ import {
   Unlock,
   User as UserIcon,
 } from 'lucide-react';
-import type { CatalogMap, Category, MediaItem, MediaKind } from '../types/media';
+import type {
+  CatalogMap,
+  Category,
+  KodiAddonConfig,
+  ListSourceKind,
+  ListSourcesConfig,
+  MediaItem,
+  MediaKind,
+  StremioAddonConfig,
+} from '../types/media';
 import { injectBridgeMetaIntoHtml } from '../utils/authBridge';
 import { categoryKey, isCategoryBlocked, itemBlockKey, itemId, itemName } from '../utils/catalog';
 import { simplifyCategoryLabel } from '../utils/iptvFallback';
 import type { ServerInfo } from '../utils/servers';
+import { normalizeListSourceKind } from '../services/storage';
+import { fetchText } from '../services/streamingApi';
+import { testXtreamConnection } from '../services/xtreamApi';
+import { parseM3uList } from '../utils/m3uParser';
 
 interface SettingsViewProps {
   catalogs: CatalogMap;
@@ -39,6 +53,10 @@ interface SettingsViewProps {
   onToggleAutoOpenLastChannel: (enabled: boolean) => void;
   onReloadAll: () => void;
   onOpenAddons: () => void;
+  listSources: ListSourcesConfig;
+  stremioAddons: StremioAddonConfig[];
+  kodiAddons: KodiAddonConfig[];
+  onSaveListSources: (cfg: ListSourcesConfig) => void;
   servers: ServerInfo[];
   disabledServers: ReadonlySet<string>;
   onToggleServer: (key: string) => void;
@@ -67,6 +85,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleAutoOpenLastChannel,
   onReloadAll,
   onOpenAddons,
+  listSources,
+  stremioAddons,
+  kodiAddons,
+  onSaveListSources,
   servers,
   disabledServers,
   onToggleServer,
@@ -80,6 +102,103 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [htmlCopyState, setHtmlCopyState] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle');
   const parentalSectionRef = useRef<HTMLDivElement>(null);
+
+  // --- Fonte da lista --------------------------------------------------------
+  const activeSourceKind = normalizeListSourceKind(listSources.sourceKind);
+  const [xtreamHost, setXtreamHost] = useState(listSources.xtream?.host || '');
+  const [xtreamUser, setXtreamUser] = useState(listSources.xtream?.username || '');
+  const [xtreamPass, setXtreamPass] = useState(listSources.xtream?.password || '');
+  const [m3uUrlInput, setM3uUrlInput] = useState(listSources.m3uUrl || '');
+  const [xtreamTest, setXtreamTest] = useState<{
+    status: 'idle' | 'testing' | 'ok' | 'err';
+    text: string;
+  }>({ status: 'idle', text: '' });
+  const [m3uTest, setM3uTest] = useState<{
+    status: 'idle' | 'testing' | 'ok' | 'err';
+    text: string;
+  }>({ status: 'idle', text: '' });
+
+  useEffect(() => {
+    setXtreamHost(listSources.xtream?.host || '');
+    setXtreamUser(listSources.xtream?.username || '');
+    setXtreamPass(listSources.xtream?.password || '');
+  }, [listSources.xtream]);
+  useEffect(() => {
+    setM3uUrlInput(listSources.m3uUrl || '');
+  }, [listSources.m3uUrl]);
+
+  const enabledStremio = stremioAddons.filter((a) => a.enabled);
+  const enabledKodiPlaylists = kodiAddons.filter((a) => a.enabled && a.embeddedPlaylist);
+
+  const selectSourceKind = (kind: ListSourceKind) => {
+    const next: ListSourcesConfig = { ...listSources, sourceKind: kind };
+    if (kind === 'xtream') {
+      next.xtream = { host: xtreamHost.trim(), username: xtreamUser.trim(), password: xtreamPass };
+    }
+    if (kind === 'm3u') {
+      next.m3uUrl = m3uUrlInput.trim() || undefined;
+    }
+    onSaveListSources(next);
+  };
+
+  const handleTestXtream = async () => {
+    setXtreamTest({ status: 'testing', text: 'A testar a ligação…' });
+    try {
+      const res = await testXtreamConnection({
+        host: xtreamHost,
+        username: xtreamUser,
+        password: xtreamPass,
+      });
+      setXtreamTest({
+        status: 'ok',
+        text: `Ligação OK: ${res.live} canais, ${res.vod} filmes, ${res.series} séries.`,
+      });
+    } catch (err) {
+      setXtreamTest({
+        status: 'err',
+        text: err instanceof Error ? err.message : 'Falha ao testar a ligação.',
+      });
+    }
+  };
+
+  const handleSaveXtream = () => {
+    onSaveListSources({
+      ...listSources,
+      sourceKind: 'xtream',
+      xtream: { host: xtreamHost.trim(), username: xtreamUser.trim(), password: xtreamPass },
+    });
+  };
+
+  const handleTestM3u = async () => {
+    const url = m3uUrlInput.trim();
+    if (!url) {
+      setM3uTest({ status: 'err', text: 'Informe a URL da lista m3u.' });
+      return;
+    }
+    setM3uTest({ status: 'testing', text: 'A buscar a lista…' });
+    try {
+      const text = await fetchText(url, 15000);
+      const parsed = parseM3uList(text);
+      if (!parsed.channels.length) throw new Error('A lista não trouxe nenhum canal.');
+      setM3uTest({
+        status: 'ok',
+        text: `Lista OK: ${parsed.channels.length} canais em ${parsed.categories.length} grupos.`,
+      });
+    } catch (err) {
+      setM3uTest({
+        status: 'err',
+        text: err instanceof Error ? err.message : 'Falha ao buscar a lista.',
+      });
+    }
+  };
+
+  const handleSaveM3u = () => {
+    onSaveListSources({
+      ...listSources,
+      sourceKind: 'm3u',
+      m3uUrl: m3uUrlInput.trim() || undefined,
+    });
+  };
 
   useEffect(() => {
     if (initialFocusSection === 'parental') {
@@ -267,6 +386,260 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <Blocks className="w-3.5 h-3.5" />
               <span>Abrir Addons</span>
             </button>
+          </div>
+
+          {/* Fonte da lista */}
+          <div className="p-5 rounded-2xl bg-[#11182A] border border-white/[0.08]">
+            <div className="flex items-center gap-2.5 mb-1">
+              <List className="w-5 h-5 text-[#16D9C0]" />
+              <h2 className="font-display text-base font-bold text-white">Fonte da lista</h2>
+            </div>
+            <p className="text-xs text-[#8E9BB8] mb-4">
+              Escolha de onde vêm canais, filmes e séries — a lista SantsTV (Saimo), os
+              addons Stremio, os addons Kodi, um painel Xtream Codes ou uma lista m3u.
+              Só a fonte escolhida é usada; as outras não se misturam.
+            </p>
+
+            <div className="space-y-2">
+              {(
+                [
+                  {
+                    kind: 'saimo',
+                    name: 'SantsTV (Saimo) — padrão',
+                    desc: 'Listas de canais e VOD da SantsTV.',
+                  },
+                  {
+                    kind: 'stremio',
+                    name: 'Addons Stremio',
+                    desc: 'Conteúdo só dos addons Stremio ativos.',
+                  },
+                  {
+                    kind: 'kodi',
+                    name: 'Addons Kodi',
+                    desc: 'Canais e filmes das listas dos addons Kodi ativos.',
+                  },
+                  {
+                    kind: 'xtream',
+                    name: 'Xtream Codes',
+                    desc: 'Canais, filmes e séries de um painel Xtream Codes.',
+                  },
+                  {
+                    kind: 'm3u',
+                    name: 'Lista m3u',
+                    desc: 'Canais ao vivo de uma lista m3u por URL.',
+                  },
+                ] as Array<{ kind: ListSourceKind; name: string; desc: string }>
+              ).map((opt) => {
+                const selected = activeSourceKind === opt.kind;
+                return (
+                  <div
+                    key={opt.kind}
+                    className={`rounded-xl border overflow-hidden ${
+                      selected ? 'border-[#286BFF] bg-[#286BFF]/10' : 'border-white/[0.08]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => selectSourceKind(opt.kind)}
+                      aria-pressed={selected}
+                      className="w-full flex items-center gap-3 px-3.5 py-3 text-left cursor-pointer"
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center ${
+                          selected ? 'border-[#286BFF]' : 'border-white/30'
+                        }`}
+                      >
+                        {selected && <span className="w-2 h-2 rounded-full bg-[#286BFF]" />}
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-semibold text-white">{opt.name}</span>
+                        <span className="block text-[11px] text-[#8E9BB8]">{opt.desc}</span>
+                      </span>
+                    </button>
+
+                    {selected && opt.kind === 'saimo' && (
+                      <div className="px-3.5 pb-3.5 pt-1 space-y-2">
+                        <p className="text-[11px] text-[#8E9BB8] break-all">
+                          Canais: {listSources.channelsUrl}
+                        </p>
+                        <p className="text-[11px] text-[#8E9BB8] break-all">
+                          VOD: {listSources.vodUrl}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={onOpenAddons}
+                          className="px-3.5 py-2 rounded-xl bg-[#17213B] hover:bg-[#286BFF] text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Editar endereços
+                        </button>
+                      </div>
+                    )}
+
+                    {selected && opt.kind === 'stremio' && (
+                      <div className="px-3.5 pb-3.5 pt-1 space-y-2">
+                        {enabledStremio.length === 0 ? (
+                          <p className="text-xs text-amber-200 bg-amber-500/15 border border-amber-500/40 rounded-xl px-3 py-2.5">
+                            Nenhum addon Stremio ativo — ative um em Addons para haver conteúdo.
+                          </p>
+                        ) : (
+                          <p className="text-xs text-[#8E9BB8]">
+                            {enabledStremio.length}{' '}
+                            {enabledStremio.length === 1 ? 'addon ativo' : 'addons ativos'}:{' '}
+                            {enabledStremio.map((a) => a.name).join(', ')}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={onOpenAddons}
+                          className="px-3.5 py-2 rounded-xl bg-[#17213B] hover:bg-[#286BFF] text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Gerenciar addons
+                        </button>
+                      </div>
+                    )}
+
+                    {selected && opt.kind === 'kodi' && (
+                      <div className="px-3.5 pb-3.5 pt-1 space-y-2">
+                        {enabledKodiPlaylists.length === 0 ? (
+                          <p className="text-xs text-amber-200 bg-amber-500/15 border border-amber-500/40 rounded-xl px-3 py-2.5">
+                            Nenhum addon Kodi com lista — adicione um addon Kodi com playlist em
+                            Addons para haver conteúdo.
+                          </p>
+                        ) : (
+                          <p className="text-xs text-[#8E9BB8]">
+                            {enabledKodiPlaylists.length}{' '}
+                            {enabledKodiPlaylists.length === 1 ? 'addon com lista' : 'addons com lista'}
+                            : {enabledKodiPlaylists.map((a) => a.name).join(', ')}
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={onOpenAddons}
+                          className="px-3.5 py-2 rounded-xl bg-[#17213B] hover:bg-[#286BFF] text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Gerenciar addons
+                        </button>
+                      </div>
+                    )}
+
+                    {selected && opt.kind === 'xtream' && (
+                      <div className="px-3.5 pb-3.5 pt-1 space-y-2">
+                        <input
+                          type="text"
+                          value={xtreamHost}
+                          onChange={(e) => setXtreamHost(e.target.value)}
+                          placeholder="Servidor (ex.: http://painel.com:8080)"
+                          aria-label="Servidor Xtream Codes"
+                          autoComplete="off"
+                          className="w-full h-10 px-3.5 rounded-xl bg-[#080B16] border border-white/15 text-sm text-white outline-none focus:border-[#286BFF] placeholder:text-[#8E9BB8]/70"
+                        />
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={xtreamUser}
+                            onChange={(e) => setXtreamUser(e.target.value)}
+                            placeholder="Usuário"
+                            aria-label="Usuário Xtream Codes"
+                            autoComplete="off"
+                            className="flex-1 min-w-0 h-10 px-3.5 rounded-xl bg-[#080B16] border border-white/15 text-sm text-white outline-none focus:border-[#286BFF] placeholder:text-[#8E9BB8]/70"
+                          />
+                          <input
+                            type="password"
+                            value={xtreamPass}
+                            onChange={(e) => setXtreamPass(e.target.value)}
+                            placeholder="Senha"
+                            aria-label="Senha Xtream Codes"
+                            autoComplete="off"
+                            className="flex-1 min-w-0 h-10 px-3.5 rounded-xl bg-[#080B16] border border-white/15 text-sm text-white outline-none focus:border-[#286BFF] placeholder:text-[#8E9BB8]/70"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleTestXtream()}
+                            disabled={xtreamTest.status === 'testing'}
+                            className="px-3.5 py-2 rounded-xl bg-[#17213B] hover:bg-[#286BFF] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            {xtreamTest.status === 'testing' ? 'A testar…' : 'Testar conexão'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveXtream}
+                            className="px-3.5 py-2 rounded-xl bg-[#286BFF] hover:bg-[#3A7BFF] text-white text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Salvar e usar Xtream
+                          </button>
+                        </div>
+                        {xtreamTest.status !== 'idle' && (
+                          <p
+                            className={`text-xs ${
+                              xtreamTest.status === 'ok'
+                                ? 'text-[#16D9C0]'
+                                : xtreamTest.status === 'err'
+                                  ? 'text-rose-300'
+                                  : 'text-[#8E9BB8]'
+                            }`}
+                          >
+                            {xtreamTest.text}
+                          </p>
+                        )}
+                        <p className="text-[11px] text-[#8E9BB8]">
+                          As credenciais ficam guardadas só neste dispositivo/conta. Sem guia de
+                          programação (EPG) por agora.
+                        </p>
+                      </div>
+                    )}
+
+                    {selected && opt.kind === 'm3u' && (
+                      <div className="px-3.5 pb-3.5 pt-1 space-y-2">
+                        <input
+                          type="text"
+                          value={m3uUrlInput}
+                          onChange={(e) => setM3uUrlInput(e.target.value)}
+                          placeholder="URL da lista (ex.: https://site.com/lista.m3u)"
+                          aria-label="URL da lista m3u"
+                          autoComplete="off"
+                          className="w-full h-10 px-3.5 rounded-xl bg-[#080B16] border border-white/15 text-sm text-white outline-none focus:border-[#286BFF] placeholder:text-[#8E9BB8]/70"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleTestM3u()}
+                            disabled={m3uTest.status === 'testing'}
+                            className="px-3.5 py-2 rounded-xl bg-[#17213B] hover:bg-[#286BFF] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            {m3uTest.status === 'testing' ? 'A buscar…' : 'Testar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveM3u}
+                            className="px-3.5 py-2 rounded-xl bg-[#286BFF] hover:bg-[#3A7BFF] text-white text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Salvar e usar lista
+                          </button>
+                        </div>
+                        {m3uTest.status !== 'idle' && (
+                          <p
+                            className={`text-xs ${
+                              m3uTest.status === 'ok'
+                                ? 'text-[#16D9C0]'
+                                : m3uTest.status === 'err'
+                                  ? 'text-rose-300'
+                                  : 'text-[#8E9BB8]'
+                            }`}
+                          >
+                            {m3uTest.text}
+                          </p>
+                        )}
+                        <p className="text-[11px] text-[#8E9BB8]">
+                          A lista m3u só traz canais ao vivo (sem filmes, séries nem guia).
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* Reload Catalog */}

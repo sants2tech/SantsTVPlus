@@ -167,6 +167,22 @@ export interface RecentChannel {
 export interface ListSourcesConfig {
   channelsUrl: string;
   vodUrl: string;
+  /** Fonte da lista ativa (padrão 'saimo'). */
+  sourceKind?: ListSourceKind;
+  /** Credenciais Xtream Codes (só quando sourceKind === 'xtream'). */
+  xtream?: XtreamConfig;
+  /** URL da lista m3u (só quando sourceKind === 'm3u'). */
+  m3uUrl?: string;
+}
+
+/** Fonte de onde vêm canais/filmes/séries: lista SantsTV (Saimo), addons Stremio, addons Kodi, Xtream Codes ou lista m3u. */
+export type ListSourceKind = 'saimo' | 'stremio' | 'kodi' | 'xtream' | 'm3u';
+
+/** Credenciais de um painel Xtream Codes (guardadas só no dispositivo/conta do utilizador, nunca em código). */
+export interface XtreamConfig {
+  host: string;
+  username: string;
+  password: string;
 }
 
 export interface StremioCatalogDescriptor {
