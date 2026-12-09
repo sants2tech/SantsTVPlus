@@ -4,9 +4,11 @@
 // (max-w-5xl) sem lista de canais, sem zapping e sem guia dentro do
 // player. Este segue o HUD das capturas do export (r1-tivimate-overlay,
 // r1-live-fullscreen, r3-player-hud): vídeo em ecrã inteiro, barra
-// superior "AO VIVO + canal", cartão de info "CH n · NO AR AGORA" com
-// progresso do programa, e barra de controlo em pílula (Grade EPG,
-// play/pausa, subir/descer de canal, Fontes, ecrã inteiro).
+// superior só com informação (AO VIVO + canal + relógio, sem botões),
+// cartão de info "CH n · NO AR AGORA" com progresso do programa, e
+// barra de controlo em pílula só com ícones padronizados (Grade EPG,
+// play/pausa, subir/descer de canal, Favoritas, Fontes, Faixa de áudio,
+// Legenda, Mini Player como último ícone).
 // Regras (skill iptv_streaming_site_build) mantidas:
 //  - watchdog armado em TODAS as aberturas, incluindo retoma automática
 //    e em cada zapping; pausa que nunca arrancou conta como parado;
@@ -21,20 +23,28 @@
 //  - Enter: abrir a grade única (ao vivo) / play-pausa (VOD)
 //  - 0-9 + Enter: saltar para o número do canal · G: grade única (canais+EPG)
 //  - F: ecrã inteiro · Voltar/Esc: gerido pelo App (um só dono): fecha a
-//    grade, depois o player. O player NÃO tem controlo de volume: o vídeo
-//    toca sempre no volume normal (volume = 1 ao carregar cada fonte).
+//    grade ou um popover, depois o player. A barra superior NÃO tem
+//    botões: fechar o player é só pelo botão Voltar (o App fecha o
+//    player quando não há overlay aberto; em fullscreen real o navegador
+//    consome o primeiro Esc, é preciso um segundo Voltar).
+//    O player NÃO tem controlo de volume: o vídeo toca sempre no volume
+//    normal (volume = 1 ao carregar cada fonte).
+//  - Faixas de áudio e legendas: lidas do HLS (hls.js) ou, sem HLS, das
+//    listas nativas do vídeo; nunca se inventam faixas — sem faixas, o
+//    botão fica desativado.
 // ---------------------------------------------------------------------------
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
   AlertTriangle,
+  AudioLines,
+  Captions,
   ChevronDown,
   ChevronUp,
   Heart,
+  Layers,
   LayoutGrid,
-  Maximize,
-  Minimize,
   Pause,
   PictureInPicture2,
   Play,
@@ -54,10 +64,24 @@ import { LiveTVGuide } from './LiveTVGuide';
 export const STALL_TIMEOUT_MS = 25000;
 const HUD_HIDE_MS = 4000;
 
-/** Overlays do player: só a grade única (canais + EPG juntos) e as fontes.
- *  Não há lista de canais separada nem faixa de linha do tempo: a Grade EPG
- *  (LiveTVGuide) já mostra canais e programação juntos. */
-export type PlayerOverlay = 'none' | 'guide' | 'sources';
+/** Overlays do player: a grade única (canais + EPG juntos) e os popovers
+ *  de fontes, faixa de áudio e legenda. Não há lista de canais separada
+ *  nem faixa de linha do tempo: a Grade EPG (LiveTVGuide) já mostra
+ *  canais e programação juntos. */
+export type PlayerOverlay = 'none' | 'guide' | 'sources' | 'audio' | 'subtitles';
+
+/** Uma faixa de áudio ou de legenda, tal como o stream a anuncia. */
+export interface PlayerTrack {
+  id: number;
+  name: string;
+}
+
+/** Lista nativa de faixas de áudio do vídeo (a API existe em tempo de
+ *  execução, mas não está nos tipos DOM desta versão do TS). */
+interface NativeAudioTrackList {
+  readonly length: number;
+  [index: number]: { enabled: boolean; label: string; language: string } | undefined;
+}
 
 export interface PlayerModalProps {
   item: MediaItem;
@@ -117,7 +141,13 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [status, setStatus] = useState('A ligar…');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Faixas de áudio e legendas do stream atual (lidas do HLS ou das
+  // listas nativas do vídeo; -1 = nenhuma selecionada / legendas off).
+  const [audioTracks, setAudioTracks] = useState<PlayerTrack[]>([]);
+  const [selectedAudioTrack, setSelectedAudioTrack] = useState(-1);
+  const [subtitleTracks, setSubtitleTracks] = useState<PlayerTrack[]>([]);
+  const [selectedSubtitleTrack, setSelectedSubtitleTrack] = useState(-1);
 
   // HUD / overlays
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -226,6 +256,94 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     }
   }, []);
 
+  // --- Faixas de áudio e legendas (reais, do stream) -----------------------
+  // Lê as faixas do HLS quando há hls.js, senão das listas nativas do
+  // vídeo. Nunca inventa faixas: sem faixas no stream, as listas ficam
+  // vazias e os botões ficam desativados.
+  const refreshTracks = useCallback(() => {
+    const hls = hlsRef.current;
+    if (hls) {
+      const audio = hls.audioTracks.map((t, i) => ({
+        id: i,
+        name: t.name || t.lang || `Áudio ${i + 1}`,
+      }));
+      setAudioTracks(audio);
+      setSelectedAudioTrack(audio.length ? hls.audioTrack : -1);
+      const subs = hls.subtitleTracks.map((t, i) => ({
+        id: i,
+        name: t.name || t.lang || `Legenda ${i + 1}`,
+      }));
+      setSubtitleTracks(subs);
+      setSelectedSubtitleTrack(subs.length ? hls.subtitleTrack : -1);
+      return;
+    }
+    const video = videoRef.current;
+    if (!video) return;
+    // audioTracks não está nos tipos DOM desta versão do TS: aceder por
+    // cast (existe em tempo de execução nos browsers com a API).
+    const aList = (video as unknown as { audioTracks?: NativeAudioTrackList }).audioTracks;
+    if (aList && aList.length) {
+      const audio: PlayerTrack[] = [];
+      let sel = -1;
+      for (let i = 0; i < aList.length; i++) {
+        const t = aList[i];
+        audio.push({ id: i, name: (t && (t.label || t.language)) || `Áudio ${i + 1}` });
+        if (t?.enabled) sel = i;
+      }
+      setAudioTracks(audio);
+      setSelectedAudioTrack(sel);
+    } else {
+      setAudioTracks([]);
+      setSelectedAudioTrack(-1);
+    }
+    const tList = video.textTracks;
+    if (tList && tList.length) {
+      const subs = Array.from(tList).map((t, i) => ({
+        id: i,
+        name: t.label || t.language || `Legenda ${i + 1}`,
+      }));
+      setSubtitleTracks(subs);
+      setSelectedSubtitleTrack(subs.findIndex((_, i) => tList[i]?.mode === 'showing'));
+    } else {
+      setSubtitleTracks([]);
+      setSelectedSubtitleTrack(-1);
+    }
+  }, []);
+
+  const selectAudioTrack = useCallback((index: number) => {
+    const hls = hlsRef.current;
+    if (hls) {
+      hls.audioTrack = index;
+      setSelectedAudioTrack(index);
+      return;
+    }
+    const list = (videoRef.current as unknown as { audioTracks?: NativeAudioTrackList } | null)?.audioTracks;
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t) t.enabled = i === index;
+    }
+    setSelectedAudioTrack(index);
+  }, []);
+
+  const selectSubtitleTrack = useCallback((index: number) => {
+    const hls = hlsRef.current;
+    if (hls) {
+      // -1 desliga a legenda no hls.js.
+      hls.subtitleTrack = index;
+      hls.subtitleDisplay = index >= 0;
+      setSelectedSubtitleTrack(index);
+      return;
+    }
+    const list = videoRef.current?.textTracks;
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t) t.mode = i === index ? 'showing' : 'disabled';
+    }
+    setSelectedSubtitleTrack(index);
+  }, []);
+
   const loadSource = useCallback(
     async (index: number) => {
       const video = videoRef.current;
@@ -240,6 +358,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       lastTimeRef.current = 0;
       setCurrentTime(0);
       setDuration(0);
+      // Nova fonte, novas faixas: limpar as da fonte anterior.
+      setAudioTracks([]);
+      setSelectedAudioTrack(-1);
+      setSubtitleTracks([]);
+      setSelectedSubtitleTrack(-1);
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -281,6 +404,13 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           hls.on(Hls.Events.ERROR, (_e, data) => {
             if (data.fatal) setStatus('Erro ao carregar o fluxo.');
           });
+          // As faixas de áudio/legenda chegam com o manifesto (e podem
+          // chegar depois do arranque): atualizar a lista sempre que mudar.
+          hls.on(Hls.Events.MANIFEST_PARSED, refreshTracks);
+          hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, refreshTracks);
+          hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, refreshTracks);
+          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, refreshTracks);
+          hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, refreshTracks);
         } else {
           video.src = playUrl;
         }
@@ -293,7 +423,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       }
       armWatchdog();
     },
-    [armWatchdog, disarmWatchdog, effectiveSources]
+    [armWatchdog, disarmWatchdog, effectiveSources, refreshTracks]
   );
 
   // Arma o watchdog em todas as aberturas e em cada zapping (o efeito corre
@@ -370,12 +500,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     else void container.requestFullscreen?.().catch(() => undefined);
     showControls();
   }, [showControls]);
-
-  useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFs);
-    return () => document.removeEventListener('fullscreenchange', onFs);
-  }, []);
 
   // O player abre em ecrã inteiro real: pede fullscreen ao abrir (só na
   // primeira montagem, não em cada zapping). Se o navegador bloquear o
@@ -630,6 +754,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         autoPlay
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
+        onLoadedMetadata={() => refreshTracks()}
         onTimeUpdate={onTimeUpdate}
         onEnded={() => onEnded?.()}
         onClick={(e) => {
@@ -682,56 +807,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
                 : `${currentSource?.label || 'SantsTV+'}${duration ? ` · ${fmt(currentTime)} / ${fmt(duration)}` : ''}`}
             </p>
           </div>
+          {/* Barra superior só com informação — sem botões: fechar o
+              player é pelo botão Voltar (o App é o único dono), e o
+              fullscreen é automático ao abrir (tecla F alterna). */}
           <div className="flex items-center gap-2 shrink-0">
             <span className="hidden sm:block text-sm font-semibold text-white/80 tabular-nums px-2">{clock}</span>
-            {onToggleFavorite && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleFavorite(item, view);
-                }}
-                aria-label={isFavorite ? 'Remover da Minha lista' : 'Guardar na Minha lista'}
-                className="min-w-11 min-h-11 p-2.5 rounded-xl bg-black/50 border border-white/15 text-white hover:bg-[#286BFF] cursor-pointer"
-              >
-                <Heart className={`w-5 h-5 ${isFavorite ? 'fill-[#FF3B30] text-[#FF3B30]' : ''}`} />
-              </button>
-            )}
-            {isLive && onMinimize && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onMinimize(item);
-                }}
-                className="min-w-11 min-h-11 px-3 rounded-xl bg-black/50 border border-white/15 text-white text-xs sm:text-sm font-semibold hover:bg-[#286BFF] flex items-center gap-2 cursor-pointer"
-              >
-                <PictureInPicture2 className="w-5 h-5" />
-                <span className="hidden sm:inline">Mini Player</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleFullscreen();
-              }}
-              aria-label={isFullscreen ? 'Sair do ecrã inteiro' : 'Ecrã inteiro'}
-              className="min-w-11 min-h-11 p-2.5 rounded-xl bg-black/50 border border-white/15 text-white hover:bg-[#286BFF] cursor-pointer"
-            >
-              {isFullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onClose();
-              }}
-              aria-label="Fechar player"
-              className="min-w-11 min-h-11 p-2.5 rounded-xl bg-black/50 border border-white/15 text-white hover:bg-[#FF3B30] cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
           </div>
         </div>
       </div>
@@ -876,6 +956,66 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         </div>
       )}
 
+      {/* Seletor de faixa de áudio (só faixas reais do stream) */}
+      {overlay === 'audio' && (
+        <div className="absolute bottom-24 right-4 sm:right-6 z-30 w-[260px] bg-[#0B1220]/95 backdrop-blur border border-white/10 rounded-2xl p-2 shadow-[0_16px_40px_rgba(0,0,0,0.6)]">
+          <div className="text-xs font-extrabold tracking-widest text-[#16D9C0] px-2 pt-1 pb-2">FAIXA DE ÁUDIO</div>
+          {audioTracks.length <= 1 ? (
+            <p className="px-3 py-2.5 text-sm text-white/70">Apenas uma faixa de áudio disponível.</p>
+          ) : (
+            audioTracks.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => selectAudioTrack(t.id)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm cursor-pointer ${
+                  t.id === selectedAudioTrack ? 'bg-[#286BFF] text-white font-bold' : 'text-white/85 hover:bg-white/[0.06]'
+                }`}
+              >
+                <span className="truncate">{t.name}</span>
+                {t.id === selectedAudioTrack && <span className="text-xs shrink-0">✓</span>}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Seletor de legenda (só faixas reais do stream) */}
+      {overlay === 'subtitles' && (
+        <div className="absolute bottom-24 right-4 sm:right-6 z-30 w-[260px] bg-[#0B1220]/95 backdrop-blur border border-white/10 rounded-2xl p-2 shadow-[0_16px_40px_rgba(0,0,0,0.6)]">
+          <div className="text-xs font-extrabold tracking-widest text-[#16D9C0] px-2 pt-1 pb-2">LEGENDA</div>
+          {subtitleTracks.length === 0 ? (
+            <p className="px-3 py-2.5 text-sm text-white/70">Sem legendas disponíveis.</p>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => selectSubtitleTrack(-1)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm cursor-pointer ${
+                  selectedSubtitleTrack < 0 ? 'bg-[#286BFF] text-white font-bold' : 'text-white/85 hover:bg-white/[0.06]'
+                }`}
+              >
+                <span className="truncate">Desativada</span>
+                {selectedSubtitleTrack < 0 && <span className="text-xs shrink-0">✓</span>}
+              </button>
+              {subtitleTracks.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => selectSubtitleTrack(t.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm cursor-pointer ${
+                    t.id === selectedSubtitleTrack ? 'bg-[#286BFF] text-white font-bold' : 'text-white/85 hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <span className="truncate">{t.name}</span>
+                  {t.id === selectedSubtitleTrack && <span className="text-xs shrink-0">✓</span>}
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+
       {/* Erro: canal não iniciou (todas as fontes tentadas) */}
       {isStalled && sourceIndex + 1 >= effectiveSources.length && (
         <div className="absolute inset-0 z-40 bg-black/80 flex flex-col items-center justify-center gap-3 p-6 text-center">
@@ -1002,30 +1142,94 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             {isLive ? (isPlaying ? 'AO VIVO' : 'Em pausa') : `${fmt(currentTime)} / ${fmt(duration)}`}
           </span>
           <div className="flex-1" />
-          {effectiveSources.length > 1 && (
+          {/* Botões de ícone padronizados (44 px, mesmo fundo/hover): */}
+          {onToggleFavorite && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setOverlay((o) => (o === 'sources' ? 'none' : 'sources'));
-                showControls();
+                onToggleFavorite(item, view);
               }}
-              className="min-w-11 min-h-11 px-3 rounded-xl bg-[#17213B] hover:bg-white/10 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+              aria-label={isFavorite ? 'Remover da Minha lista' : 'Guardar na Minha lista'}
+              className="min-w-11 min-h-11 p-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white cursor-pointer"
             >
-              Fontes ({sourceIndex + 1}/{effectiveSources.length})
+              <Heart className={`w-5 h-5 ${isFavorite ? 'fill-[#FF3B30] text-[#FF3B30]' : ''}`} />
             </button>
           )}
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              toggleFullscreen();
+              setOverlay((o) => (o === 'sources' ? 'none' : 'sources'));
+              showControls();
             }}
-            aria-label={isFullscreen ? 'Sair do ecrã inteiro' : 'Ecrã inteiro'}
-            className="min-w-11 min-h-11 p-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white cursor-pointer"
+            disabled={effectiveSources.length <= 1}
+            aria-label={
+              effectiveSources.length > 1
+                ? `Troca de fonte (Fonte ${sourceIndex + 1} de ${effectiveSources.length})`
+                : 'Troca de fonte (só 1 fonte disponível)'
+            }
+            className={`min-w-11 min-h-11 p-2.5 rounded-xl text-white cursor-pointer ${
+              overlay === 'sources' ? 'bg-[#286BFF]' : 'bg-[#17213B] hover:bg-white/10'
+            } disabled:opacity-40 disabled:cursor-not-allowed`}
           >
-            {isFullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
+            <Layers className="w-5 h-5" />
           </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              refreshTracks();
+              setOverlay((o) => (o === 'audio' ? 'none' : 'audio'));
+              showControls();
+            }}
+            disabled={audioTracks.length <= 1}
+            aria-label={
+              audioTracks.length > 1
+                ? 'Faixa de áudio'
+                : 'Faixa de áudio (apenas uma faixa disponível)'
+            }
+            className={`min-w-11 min-h-11 p-2.5 rounded-xl text-white cursor-pointer ${
+              overlay === 'audio' ? 'bg-[#286BFF]' : 'bg-[#17213B] hover:bg-white/10'
+            } disabled:opacity-40 disabled:cursor-not-allowed`}
+          >
+            <AudioLines className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              refreshTracks();
+              setOverlay((o) => (o === 'subtitles' ? 'none' : 'subtitles'));
+              showControls();
+            }}
+            disabled={subtitleTracks.length === 0}
+            aria-label={
+              subtitleTracks.length > 0
+                ? 'Legenda'
+                : 'Legenda (sem legendas disponíveis)'
+            }
+            className={`min-w-11 min-h-11 p-2.5 rounded-xl cursor-pointer ${
+              overlay === 'subtitles' || selectedSubtitleTrack >= 0
+                ? 'bg-[#286BFF] text-white'
+                : 'bg-[#17213B] hover:bg-white/10 text-white'
+            } disabled:opacity-40 disabled:cursor-not-allowed`}
+          >
+            <Captions className="w-5 h-5" />
+          </button>
+          {isLive && onMinimize && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMinimize(item);
+              }}
+              aria-label="Mini Player"
+              className="min-w-11 min-h-11 p-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white cursor-pointer"
+            >
+              <PictureInPicture2 className="w-5 h-5" />
+            </button>
+          )}
         </div>
       </div>
     </div>
