@@ -102,6 +102,19 @@ test('proxySourceUrl leva https protegida ao proxy com ref/ua e deixa https simp
     proxySourceUrl({ url: 'http://cdn.test/x.m3u8', referer: 'https://origem.test/' }),
     '/api/proxy?url=http%3A%2F%2Fcdn.test%2Fx.m3u8&ref=https%3A%2F%2Forigem.test%2F'
   );
+  // http sem cabeçalhos vai ao proxy sem ref/ua; https protegida só com
+  // referer vai ao proxy só com ref.
+  assert.equal(
+    proxySourceUrl({ url: 'http://cdn.test/x.m3u8' }),
+    '/api/proxy?url=http%3A%2F%2Fcdn.test%2Fx.m3u8'
+  );
+  assert.equal(
+    proxySourceUrl({
+      url: 'https://redeflixapi.my/canal-live/x/pl/x.m3u8',
+      referer: 'https://redeflixapi.my/',
+    }),
+    '/api/proxy?url=https%3A%2F%2Fredeflixapi.my%2Fcanal-live%2Fx%2Fpl%2Fx.m3u8&ref=https%3A%2F%2Fredeflixapi.my%2F'
+  );
   assert.equal(proxySourceUrl({ url: '' }), '');
 });
 

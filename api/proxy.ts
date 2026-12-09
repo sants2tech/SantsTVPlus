@@ -192,9 +192,14 @@ export default async function handler(req: any, res: any): Promise<void> {
       res.status(502).json({ error: `Fonte respondeu HTTP ${upstream.status}.` });
       return;
     }
+    // O fetch segue redirecionamentos: a playlist tem de ser reescrita
+    // contra a URL FINAL (upstream.url), não contra a pedida. Ex.:
+    // live.lixe.net /hls/g3/... responde 302 para /hls/g8/... e a
+    // playlist g8 usa segmentos relativos — resolvê-los contra g3 dá 404.
+    const finalUrl = upstream.url || rawUrl;
     const contentType = upstream.headers.get('content-type') || '';
     const isPlaylist =
-      /\.m3u8(\?|$)/i.test(rawUrl) ||
+      /\.m3u8(\?|$)/i.test(finalUrl) ||
       /mpegurl|application\/x-mpegurl|application\/vnd\.apple\.mpegurl/i.test(contentType);
     res.setHeader('Cache-Control', 'no-store');
     if (isPlaylist) {
@@ -202,7 +207,7 @@ export default async function handler(req: any, res: any): Promise<void> {
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res
         .status(200)
-        .send(rewriteM3U8Playlist(text, rawUrl, originOf(req), { referer, userAgent }));
+        .send(rewriteM3U8Playlist(text, finalUrl, originOf(req), { referer, userAgent }));
       return;
     }
     if (contentType) res.setHeader('Content-Type', contentType);

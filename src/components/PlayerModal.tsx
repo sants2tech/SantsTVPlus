@@ -57,7 +57,7 @@ import {
 import type { Category, EPGProgram, EPGResult, MediaItem, MediaKind, StreamSource } from '../types/media';
 import { elapsedProgramPercent, formatEPGTime, getCurrentAndNextEPG, programTitleText } from '../utils/epg';
 import { itemId, itemImg, itemName } from '../utils/catalog';
-import { extractProxiedUrl, proxyStreamUrl } from '../utils/streamProxy';
+import { extractProxiedUrl, proxySourceUrl } from '../utils/streamProxy';
 import { MediaImage } from './MediaImage';
 import { LiveTVGuide } from './LiveTVGuide';
 
@@ -386,7 +386,17 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           setResolvingEmbed(false);
         }
       }
-      playUrl = proxyStreamUrl(playUrl);
+      // Fonte protegida (https com referer/agente) passa pelo proxy COM
+      // os cabeçalhos — o navegador não envia Referer próprio ao CDN.
+      // proxySourceUrl é idempotente: fontes que já chegam como URL do
+      // proxy (resolveItemSources no App) passam como estão, e fontes
+      // que chegam cruas (episódios de séries) são encaminhadas aqui.
+      // Para embeds, a URL resolvida herda os cabeçalhos da fonte.
+      playUrl = proxySourceUrl(
+        source.kind === 'embed'
+          ? { url: playUrl, referer: source.referer, userAgent: source.userAgent }
+          : source
+      );
 
       // Sem controlo de volume no player: o vídeo toca sempre no volume
       // normal (o volume padrão do navegador já é 1; forçamos aqui para o
@@ -406,7 +416,21 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           hls.loadSource(playUrl);
           hls.attachMedia(video);
           hls.on(Hls.Events.ERROR, (_e, data) => {
-            if (data.fatal) setStatus('Erro ao carregar o fluxo.');
+            if (!data.fatal) return;
+            // Erro de uma instância já destruída (zapping/troca anterior).
+            if (hlsRef.current !== hls) return;
+            // Erro fatal: não esperar os ~25 s do watchdog — trocar já
+            // para a próxima fonte pelo mesmo caminho do watchdog
+            // (setIsStalled dispara o efeito que avança e mostra
+            // "Fonte sem sinal — a tentar a próxima fonte…"). Só mostra
+            // o cartão de erro quando não há mais fontes.
+            if (index + 1 < effectiveSources.length) {
+              setStatus('Sem sinal desta fonte.');
+              setIsStalled(true);
+            } else {
+              setIsStalled(true);
+              setStatus('Erro ao carregar o fluxo.');
+            }
           });
           // As faixas de áudio/legenda chegam com o manifesto (e podem
           // chegar depois do arranque): atualizar a lista sempre que mudar.

@@ -118,9 +118,12 @@ async function startServer() {
         res.status(502).json({ error: `Fonte respondeu HTTP ${upstream.status}.` });
         return;
       }
+      // O fetch segue redirecionamentos: reescrever a playlist contra a
+      // URL FINAL (upstream.url), não contra a pedida — ver api/proxy.ts.
+      const finalUrl = upstream.url || rawUrl;
       const contentType = upstream.headers.get('content-type') || '';
       const isPlaylist =
-        /\.m3u8(\?|$)/i.test(rawUrl) ||
+        /\.m3u8(\?|$)/i.test(finalUrl) ||
         /mpegurl|application\/x-mpegurl|application\/vnd\.apple\.mpegurl/i.test(contentType);
       res.setHeader('Cache-Control', 'no-store');
       if (isPlaylist) {
@@ -129,7 +132,7 @@ async function startServer() {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res
           .status(200)
-          .send(rewriteM3U8Playlist(text, rawUrl, origin, { referer, userAgent }));
+          .send(rewriteM3U8Playlist(text, finalUrl, origin, { referer, userAgent }));
         return;
       }
       if (contentType) res.setHeader('Content-Type', contentType);
