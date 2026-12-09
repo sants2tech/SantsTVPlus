@@ -21,6 +21,44 @@ const EMBEDTV_UPSTREAMS: Record<string, { url: string; ttlMs: number }> = {
 const upstreamCache = new Map<string, { data: unknown; fetchedAt: number }>();
 const upstreamFailures = new Map<string, { error: string; failedAt: number }>();
 
+/**
+ * Transmite o corpo do upstream para `res` aos poucos, com timeout de
+ * inatividade (20 s sem dados → aborta). Espelho de pumpStream em
+ * api/proxy.ts: um mp4 sem Range carregado inteiro em memória abortava
+ * aos 15 s com 502 e deixava o vídeo preso em "A ligar…".
+ */
+async function pumpStream(
+  body: ReadableStream<Uint8Array>,
+  write: (chunk: Buffer) => void,
+  controller: AbortController
+): Promise<void> {
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const readPromise = reader.read();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error('stream inativo'));
+        }, 20000);
+        readPromise.then(
+          () => clearTimeout(timer),
+          () => clearTimeout(timer)
+        );
+      });
+      const result = await Promise.race([readPromise, timeoutPromise]);
+      if (result.done) return;
+      if (result.value) write(Buffer.from(result.value));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Já libertado.
+    }
+  }
+}
+
 async function fetchUpstreamJson(key: string): Promise<unknown> {
   const cfg = EMBEDTV_UPSTREAMS[key];
   if (!cfg) {
@@ -136,10 +174,41 @@ async function startServer() {
         return;
       }
       if (contentType) res.setHeader('Content-Type', contentType);
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      res.status(200).send(buf);
+      const length = upstream.headers.get('content-length');
+      if (length) res.setHeader('Content-Length', length);
+      const contentRange = upstream.headers.get('content-range');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      // Não-playlist (ex.: mp4 de VOD): transmitir aos poucos em vez de
+      // carregar o ficheiro inteiro em memória (ver api/proxy.ts). O
+      // timeout de 15 s só protegia a chegada dos cabeçalhos.
+      res.status(upstream.status === 206 ? 206 : 200);
+      clearTimeout(timeout);
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      try {
+        await pumpStream(upstream.body, (chunk) => res.write(chunk), controller);
+        res.end();
+      } catch {
+        try {
+          res.end();
+        } catch {
+          // Resposta já fechada.
+        }
+      }
     } catch {
-      res.status(502).json({ error: 'A fonte não respondeu através do proxy.' });
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'A fonte não respondeu através do proxy.' });
+      } else {
+        try {
+          res.end();
+        } catch {
+          // Resposta já fechada.
+        }
+      }
     } finally {
       clearTimeout(timeout);
     }

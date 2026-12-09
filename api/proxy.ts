@@ -158,6 +158,48 @@ function originOf(req: any): string {
   return host ? `${proto}://${host}` : '';
 }
 
+/**
+ * Transmite o corpo do upstream para `res` aos poucos, com timeout de
+ * inatividade (20 s sem dados → aborta). Sem isto, um mp4 sem Range era
+ * carregado inteiro em memória (GBs) e abortava aos 15 s com 502 — o
+ * vídeo ficava preso em "A ligar…". Cada pedido (cada Range) continua a
+ * ser uma invocação curta; os dados chegam ao navegador à medida que
+ * chegam do upstream, por isso a reprodução pode começar logo.
+ */
+async function pumpStream(
+  body: ReadableStream<Uint8Array>,
+  write: (chunk: Buffer) => void,
+  controller: AbortController
+): Promise<void> {
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const readPromise = reader.read();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error('stream inativo'));
+        }, 20000);
+        // A leitura ganhar ou perder a corrida limpa sempre o timer; a
+        // rejeição da leitura pendente já está observada pela corrida.
+        readPromise.then(
+          () => clearTimeout(timer),
+          () => clearTimeout(timer)
+        );
+      });
+      const result = await Promise.race([readPromise, timeoutPromise]);
+      if (result.done) return;
+      if (result.value) write(Buffer.from(result.value));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Já libertado.
+    }
+  }
+}
+
 export default async function handler(req: any, res: any): Promise<void> {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -213,10 +255,42 @@ export default async function handler(req: any, res: any): Promise<void> {
     if (contentType) res.setHeader('Content-Type', contentType);
     const length = upstream.headers.get('content-length');
     if (length) res.setHeader('Content-Length', length);
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    res.status(upstream.status === 206 ? 206 : 200).send(buf);
+    const contentRange = upstream.headers.get('content-range');
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+    const acceptRanges = upstream.headers.get('accept-ranges');
+    if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+    // Não-playlist (ex.: mp4 de VOD): transmitir o corpo aos poucos em
+    // vez de o carregar todo em memória. O timeout de 15 s só protegia
+    // a chegada dos cabeçalhos — limpa-se antes de transmitir, senão
+    // cortava o stream a meio; a inatividade é vigiada pelo pumpStream.
+    res.status(upstream.status === 206 ? 206 : 200);
+    clearTimeout(timeout);
+    if (!upstream.body) {
+      res.end();
+      return;
+    }
+    try {
+      await pumpStream(upstream.body, (chunk) => res.write(chunk), controller);
+      res.end();
+    } catch {
+      try {
+        res.end();
+      } catch {
+        // Resposta já fechada.
+      }
+    }
   } catch {
-    res.status(502).json({ error: 'A fonte não respondeu através do proxy.' });
+    // Se o stream já começou, os cabeçalhos já foram enviados: não se
+    // pode responder 502 em JSON — fecha-se só a resposta.
+    if (!res.headersSent) {
+      res.status(502).json({ error: 'A fonte não respondeu através do proxy.' });
+    } else {
+      try {
+        res.end();
+      } catch {
+        // Resposta já fechada.
+      }
+    }
   } finally {
     clearTimeout(timeout);
   }

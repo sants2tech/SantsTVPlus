@@ -7,12 +7,21 @@ import assert from 'node:assert/strict';
 import handler from '../../api/proxy';
 
 function mockRes() {
-  const calls: { status: number; body: unknown; contentType?: string } = {
+  const calls: {
+    status: number;
+    body: unknown;
+    contentType?: string;
+    ended: boolean;
+    chunks: Buffer[];
+  } = {
     status: 0,
     body: undefined,
+    ended: false,
+    chunks: [],
   };
   const res: any = {
     headers: {} as Record<string, string>,
+    headersSent: false,
     setHeader(name: string, value: string) {
       res.headers[name.toLowerCase()] = value;
       if (name.toLowerCase() === 'content-type') calls.contentType = value;
@@ -29,7 +38,12 @@ function mockRes() {
       calls.body = body;
       return res;
     },
+    write(chunk: unknown) {
+      calls.chunks.push(Buffer.from(chunk as Uint8Array));
+      return true;
+    },
     end() {
+      calls.ended = true;
       return res;
     },
   };
@@ -173,7 +187,12 @@ test('proxy passa segmento (não-playlist) sem reescrever', async () => {
             : null,
     },
     text: async () => '',
-    arrayBuffer: async () => new Uint8Array([0, 1, 2, 3]).buffer,
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0, 1, 2, 3]));
+        controller.close();
+      },
+    }),
   });
   try {
     const { res, calls } = mockRes();
@@ -187,7 +206,55 @@ test('proxy passa segmento (não-playlist) sem reescrever', async () => {
     );
     assert.equal(calls.status, 200);
     assert.equal(calls.contentType, 'video/MP2T');
-    assert.ok(Buffer.isBuffer(calls.body));
+    // O corpo chega por streaming (write), não por buffer inteiro.
+    assert.deepEqual(Buffer.concat(calls.chunks), Buffer.from([0, 1, 2, 3]));
+    assert.equal(calls.ended, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('proxy transmite mp4 com Range (206 + Content-Range) sem carregar tudo', async () => {
+  const originalFetch = globalThis.fetch;
+  (globalThis as any).fetch = async () => ({
+    ok: true,
+    status: 206,
+    url: 'http://filme.test/movie/1.mp4',
+    headers: {
+      get: (name: string) => {
+        const n = name.toLowerCase();
+        if (n === 'content-type') return 'video/mp4';
+        if (n === 'content-length') return '4';
+        if (n === 'content-range') return 'bytes 0-3/100';
+        if (n === 'accept-ranges') return 'bytes';
+        return null;
+      },
+    },
+    text: async () => '',
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([9, 8]));
+        controller.enqueue(new Uint8Array([7, 6]));
+        controller.close();
+      },
+    }),
+  });
+  try {
+    const { res, calls } = mockRes();
+    await handler(
+      {
+        method: 'GET',
+        query: { url: 'http://filme.test/movie/1.mp4' },
+        headers: { range: 'bytes=0-3' },
+      },
+      res
+    );
+    assert.equal(calls.status, 206);
+    assert.equal(calls.contentType, 'video/mp4');
+    assert.equal(res.headers['content-range'], 'bytes 0-3/100');
+    assert.equal(res.headers['accept-ranges'], 'bytes');
+    assert.deepEqual(Buffer.concat(calls.chunks), Buffer.from([9, 8, 7, 6]));
+    assert.equal(calls.ended, true);
   } finally {
     globalThis.fetch = originalFetch;
   }

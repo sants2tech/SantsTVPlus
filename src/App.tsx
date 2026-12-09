@@ -45,6 +45,7 @@ import { DetailModal } from './components/DetailModal';
 import { LiveTVGuide } from './components/LiveTVGuide';
 import { MiniLivePlayer } from './components/MiniLivePlayer';
 import { useTVKeyboardNavigation } from './hooks/useTVKeyboardNavigation';
+import { useWakeLock } from './hooks/useWakeLock';
 import {
   deleteWatchProgress,
   ensureUserProfile,
@@ -123,6 +124,9 @@ interface DetailState {
 
 export default function App(): React.ReactElement {
   useTVKeyboardNavigation();
+  // Ecrã ligado em qualquer página do app (não só no player); no-op
+  // silencioso nos navegadores sem a Wake Lock API.
+  useWakeLock();
 
   const [view, setView] = useState<NavView>('inicio');
   const [settingsFocus, setSettingsFocus] = useState<'general' | 'parental' | undefined>(undefined);

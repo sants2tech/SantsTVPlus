@@ -11,8 +11,15 @@
 // Legenda, Mini Player como último ícone).
 // Regras (skill iptv_streaming_site_build) mantidas:
 //  - watchdog armado em TODAS as aberturas, incluindo retoma automática
-//    e em cada zapping; pausa que nunca arrancou conta como parado;
-//  - após ~25 s sem imagem/som, tenta a próxima fonte quando existe;
+//    e em cada zapping; pausa que nunca arrancou conta como parado; o
+//    watchdog arma-se no início de loadSource, antes de video.play(),
+//    para um play() pendurado nunca deixar o player sem watchdog;
+//  - erro fatal (hls.js, erro nativo do <video> ou resolução falhada):
+//    repete-se a mesma fonte uma vez após ~3 s ("A tentar novamente…"),
+//    depois troca-se para a próxima fonte quando existe; sem mais
+//    fontes, o cartão de erro só aparece após ~8 s desde a primeira
+//    tentativa — nunca instantâneo, nunca silêncio de 25 s;
+//  - após ~25 s sem imagem/som, o watchdog tenta a próxima fonte;
 //  - sem mais fontes, mostra erro com botão de repetição; fechar o
 //    player desarma o erro;
 //  - fontes http tocam dentro da página via /api/proxy; sem ecrã de
@@ -63,6 +70,15 @@ import { LiveTVGuide } from './LiveTVGuide';
 
 export const STALL_TIMEOUT_MS = 25000;
 const HUD_HIDE_MS = 4000;
+// Erro ao carregar: antes de declarar uma fonte morta, tenta-se a mesma
+// fonte mais uma vez após um pequeno atraso, e o cartão de erro só
+// aparece depois de um período mínimo desde a primeira tentativa da
+// fonte — um canal que arranca devagar (20-30 s de ecrã preto em testes
+// ao vivo) nunca pode ser declarado morto ao fim de 1 s por uma falha
+// transitória. O cartão não é instantâneo nem volta ao silêncio de 25 s.
+const RETRY_DELAY_MS = 3000;
+const MIN_CARD_DELAY_MS = 8000;
+const EMBED_RESOLVE_TIMEOUT_MS = 10000;
 
 /** Overlays do player: a grade única (canais + EPG juntos) e os popovers
  *  de fontes, faixa de áudio e legenda. Não há lista de canais separada
@@ -163,6 +179,20 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const stallTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const numberTimerRef = useRef<number | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
+  const cardTimerRef = useRef<number | null>(null);
+  // Tentativa da fonte atual: índice, nº da tentativa e se a repetição
+  // já foi usada; firstAttemptAtRef marca a primeira tentativa da fonte
+  // (período mínimo até ao cartão de erro); failureHandledRef evita que
+  // a mesma falha conte duas vezes (ex.: erro do hls.js + erro nativo
+  // do <video> para a mesma fonte).
+  const attemptRef = useRef({ index: -1, attempt: 0, retried: false });
+  const firstAttemptAtRef = useRef(0);
+  const failureHandledRef = useRef({ index: -1, attempt: -1 });
+  // Encaminhador: handleSourceFailure é definido depois de loadSource
+  // (depende dele), mas loadSource já precisa de o chamar nos handlers
+  // de erro — o ref é preenchido logo a seguir a loadSource.
+  const handleSourceFailureRef = useRef<(index: number) => void>(() => undefined);
   const progressRef = useRef(onProgress);
   progressRef.current = onProgress;
 
@@ -253,6 +283,18 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     if (stallTimerRef.current !== null) {
       window.clearInterval(stallTimerRef.current);
       stallTimerRef.current = null;
+    }
+  }, []);
+
+  // Limpa os temporizadores da repetição / do cartão de erro.
+  const clearFailureTimers = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (cardTimerRef.current !== null) {
+      window.clearTimeout(cardTimerRef.current);
+      cardTimerRef.current = null;
     }
   }, []);
 
@@ -350,6 +392,15 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       const source = effectiveSources[index];
       if (!video || !source) return;
       disarmWatchdog();
+      clearFailureTimers();
+      // Nova tentativa da fonte: se o índice mudou, reinicia o contador
+      // de tentativas e o relógio do período mínimo do cartão de erro.
+      // Uma repetição (mesmo índice) mantém retried=true.
+      if (attemptRef.current.index !== index) {
+        attemptRef.current = { index, attempt: 0, retried: false };
+        firstAttemptAtRef.current = Date.now();
+      }
+      attemptRef.current.attempt += 1;
       setIsStalled(false);
       setStatus('A ligar…');
       startedRef.current = false;
@@ -367,22 +418,35 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      // O watchdog arma-se JÁ aqui, antes da resolução do embed e antes
+      // de video.play(): um play() que fica pendurado (stream lento) ou
+      // uma resolução que nunca responde não pode deixar o player sem
+      // watchdog — era assim que o VOD ficava preso em "A ligar…".
+      armWatchdog();
 
       let playUrl = source.url;
       if (source.kind === 'embed') {
         // Página de embed: resolve para HLS direto no servidor.
         setResolvingEmbed(true);
+        const embedController = new AbortController();
+        const embedTimeout = window.setTimeout(
+          () => embedController.abort(),
+          EMBED_RESOLVE_TIMEOUT_MS
+        );
         try {
-          const res = await fetch(`/api/embedtv/resolve?url=${encodeURIComponent(source.url)}`);
+          const res = await fetch(`/api/embedtv/resolve?url=${encodeURIComponent(source.url)}`, {
+            signal: embedController.signal,
+          });
           const data = (await res.json()) as { hlsUrl?: string | null };
           if (data.hlsUrl) playUrl = data.hlsUrl;
           else throw new Error('sem HLS');
         } catch {
-          setIsStalled(true);
-          setStatus('Não foi possível resolver esta fonte.');
-          setResolvingEmbed(false);
+          // Falha na resolução (inclui timeout): trata-se como falha da
+          // fonte — repete uma vez, depois próxima fonte ou cartão.
+          handleSourceFailureRef.current(index);
           return;
         } finally {
+          window.clearTimeout(embedTimeout);
           setResolvingEmbed(false);
         }
       }
@@ -419,18 +483,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             if (!data.fatal) return;
             // Erro de uma instância já destruída (zapping/troca anterior).
             if (hlsRef.current !== hls) return;
-            // Erro fatal: não esperar os ~25 s do watchdog — trocar já
-            // para a próxima fonte pelo mesmo caminho do watchdog
-            // (setIsStalled dispara o efeito que avança e mostra
-            // "Fonte sem sinal — a tentar a próxima fonte…"). Só mostra
-            // o cartão de erro quando não há mais fontes.
-            if (index + 1 < effectiveSources.length) {
-              setStatus('Sem sinal desta fonte.');
-              setIsStalled(true);
-            } else {
-              setIsStalled(true);
-              setStatus('Erro ao carregar o fluxo.');
-            }
+            // Erro fatal: repetir a mesma fonte uma vez, depois trocar
+            // para a próxima ou mostrar o cartão (nunca instantâneo) —
+            // ver handleSourceFailure.
+            handleSourceFailureRef.current(index);
           });
           // As faixas de áudio/legenda chegam com o manifesto (e podem
           // chegar depois do arranque): atualizar a lista sempre que mudar.
@@ -443,16 +499,82 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           video.src = playUrl;
         }
         await video.play().catch(() => {
-          // Autoplay bloqueado: o utilizador dá play; o watchdog continua.
+          // Autoplay bloqueado: o utilizador dá play; o watchdog (já
+          // armado no início de loadSource) continua a vigiar.
           setStatus('Carregue em reproduzir para começar.');
         });
       } catch {
-        setStatus('Não foi possível iniciar esta fonte.');
+        // Falha na preparação (ex.: construtor do hls.js): trata-se como
+        // falha da fonte, com repetição e cartão como nos outros erros.
+        handleSourceFailureRef.current(index);
       }
-      armWatchdog();
     },
-    [armWatchdog, disarmWatchdog, effectiveSources, refreshTracks]
+    [armWatchdog, clearFailureTimers, disarmWatchdog, effectiveSources, refreshTracks]
   );
+
+  // --- Falha de uma fonte: repetir, trocar ou mostrar o erro ------------
+  // Um erro fatal (hls.js, erro nativo do <video> ou resolução de embed
+  // falhada) nunca mostra o cartão de imediato:
+  //  1) repete-se a MESMA fonte uma vez, após ~3 s ("A tentar novamente…");
+  //  2) esgotada a repetição, troca-se já para a próxima fonte, se houver
+  //     (mesmo caminho do watchdog: setIsStalled avança a fonte);
+  //  3) sem mais fontes, o cartão só aparece após o período mínimo desde
+  //     a primeira tentativa da fonte (~8 s no total para uma fonte única
+  //     mesmo morta — não 0 s, nem o silêncio antigo de 25 s).
+  // O estado (texto) fica sempre visível: nunca há ecrã preto silencioso.
+  const handleSourceFailure = useCallback(
+    (index: number) => {
+      // Falha de uma tentativa que já não é a atual (ex.: resolução de
+      // embed da fonte anterior a falhar depois de o utilizador mudar de
+      // canal): ignora-se, para não recarregar a fonte errada.
+      if (index !== sourceIndex) return;
+      const attempt = attemptRef.current;
+      // A mesma falha não conta duas vezes (hls.js + <video> no mesmo
+      // arranque): só a primeira chama decide o que fazer.
+      if (
+        failureHandledRef.current.index === index &&
+        failureHandledRef.current.attempt === attempt.attempt &&
+        attempt.index === index
+      ) {
+        return;
+      }
+      failureHandledRef.current = { index, attempt: attempt.attempt };
+      if (attempt.index !== index || !attempt.retried) {
+        attemptRef.current = { index, attempt: attempt.attempt, retried: true };
+        setStatus('A tentar novamente…');
+        if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          void loadSource(index);
+        }, RETRY_DELAY_MS);
+        return;
+      }
+      if (index + 1 < effectiveSources.length) {
+        setStatus('Sem sinal desta fonte.');
+        setIsStalled(true);
+        return;
+      }
+      const elapsed = Date.now() - firstAttemptAtRef.current;
+      const remaining = MIN_CARD_DELAY_MS - elapsed;
+      const showCard = () => {
+        cardTimerRef.current = null;
+        setIsStalled(true);
+        setStatus('Erro ao carregar o fluxo.');
+      };
+      if (remaining > 0) {
+        setStatus('A tentar novamente…');
+        if (cardTimerRef.current !== null) window.clearTimeout(cardTimerRef.current);
+        cardTimerRef.current = window.setTimeout(showCard, remaining);
+      } else {
+        showCard();
+      }
+    },
+    [effectiveSources.length, loadSource, sourceIndex]
+  );
+
+  useEffect(() => {
+    handleSourceFailureRef.current = handleSourceFailure;
+  }, [handleSourceFailure]);
 
   // Arma o watchdog em todas as aberturas e em cada zapping (o efeito corre
   // quando o item muda; o player NÃO é desmontado). Sem nenhuma fonte,
@@ -469,6 +591,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     void loadSource(0);
     return () => {
       disarmWatchdog();
+      clearFailureTimers();
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -489,9 +612,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
 
   // --- Ações do player -------------------------------------------------------
   const retry = useCallback(() => {
+    clearFailureTimers();
+    // Repetição manual: a fonte ganha uma nova tentativa + repetição.
+    attemptRef.current = { index: sourceIndex, attempt: 0, retried: false };
     setIsStalled(false);
     void loadSource(sourceIndex);
-  }, [loadSource, sourceIndex]);
+  }, [clearFailureTimers, loadSource, sourceIndex]);
 
   const switchSource = useCallback(
     (index: number) => {
@@ -785,6 +911,15 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         onLoadedMetadata={() => refreshTracks()}
         onTimeUpdate={onTimeUpdate}
         onEnded={() => onEnded?.()}
+        onError={() => {
+          // Erro nativo do <video> (mp4 sem hls.js: 502/404/DNS do proxy
+          // ou da fonte). Sem isto, o VOD falhado ficava preso em
+          // "A ligar…" para sempre — o watchdog só arrancava depois de
+          // video.play() e nada ouvia o erro. Só conta antes de arrancar;
+          // a meio da reprodução o watchdog trata da paragem.
+          if (startedRef.current) return;
+          handleSourceFailureRef.current(sourceIndex);
+        }}
         onClick={(e) => {
           e.stopPropagation();
           togglePlay();
@@ -1048,9 +1183,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       {isStalled && sourceIndex + 1 >= effectiveSources.length && (
         <div className="absolute inset-0 z-40 bg-black/80 flex flex-col items-center justify-center gap-3 p-6 text-center">
           <AlertTriangle className="w-10 h-10 text-[#16D9C0]" />
-          <div className="font-display font-bold text-white text-lg">Este canal não iniciou a transmissão</div>
+          <div className="font-display font-bold text-white text-lg">
+            {isLive ? 'Este canal não iniciou a transmissão' : 'Este título não iniciou a reprodução'}
+          </div>
           <p className="text-sm text-[#8E9BB8] max-w-md">
-            {title} — a fonte não entregou imagem nem som por mais de 25 segundos.
+            {title} — a fonte não entregou imagem nem som.
             {effectiveSources.length <= 1
               ? ' Este conteúdo só tem 1 fonte cadastrada; não há outra para tentar automaticamente.'
               : ' Todas as fontes foram tentadas.'}
