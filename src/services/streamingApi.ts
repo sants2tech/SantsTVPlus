@@ -409,6 +409,28 @@ function emptySection(): CatalogSection {
   return { categories: [], items: [], loaded: false, error: null };
 }
 
+/**
+ * Catálogos vazios (nada carregado): usado quando a fonte da lista ativa
+ * não é a SantsTV e não há conteúdo de addons — o utilizador escolheu
+ * outra fonte, por isso o fallback local da SantsTV NÃO se aplica aqui
+ * (nunca misturar a lista Saimo quando o utilizador escolheu outra).
+ */
+export function emptyLoadedCatalogs(): LoadedCatalogs {
+  return {
+    catalogs: {
+      canais: { categories: [], items: [], loaded: true, error: null },
+      filmes: { categories: [], items: [], loaded: true, error: null },
+      series: { categories: [], items: [], loaded: true, error: null },
+      kids: { categories: [], items: [], loaded: true, error: null },
+    },
+    epgMap: {},
+    channelDB: new Map(),
+    events: [],
+    errors: [],
+    loadedFrom: [],
+  };
+}
+
 function mergeChannels(primary: MediaItem[], extra: MediaItem[]): MediaItem[] {
   const seen = new Set(primary.map((i) => normalizeChannelName(i.name)));
   const out = [...primary];
