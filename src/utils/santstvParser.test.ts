@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SANTSTV_CHANNELS_URL,
   DEFAULT_SANTSTV_VOD_URL,
+  extractSeriesTmdbId,
   normalizeSantsTVBaseUrl,
   parseSantsTVCategoriasTxt,
   parseSantsTVChannelsTxt,
@@ -151,4 +152,36 @@ s\tA Academia\tdorama
 
   const eps2024 = parseSantsTVSeriesEpisodes(epShard, 'A Academia', '2024', baseMap);
   assert.equal(eps2024['1'][0].sources?.[0].url, 'https://nixplay.lat/series/santstv-vods/221097/999999/1/1.mp4');
+});
+
+test('parseSantsTVSeriesEpisodes: fixture real do ficheiro de episódios + cabeçalho com [id] do TMDB', () => {
+  const baseMap = new Map<string, string>([
+    ['19', 'https://nixplay.lat/series/saimo-vods/221097/'],
+    ['21', 'http://z.newlive.cfd:80/series/tva18915vod/Rx939baRGP3TJkXb3vh/'],
+  ]);
+  // Linhas reais de series-M-0.txt (pedaço 0 das séries em M).
+  const partM0 = [
+    '@M - À Caça de um Assassino',
+    '1\t1\tdub\t19:83047/1/1,http://encontreaquix.org:80/series/3llohwk4g9/kwf099q30o/2939884.mp4,http://dbonline.tech-cdn.top:80/series/ke-vin-0928392083/PZjF6XATTZ/213371.mp4,21:10226',
+    '1\t2\tdub\t19:83047/1/2,http://encontreaquix.org:80/series/3llohwk4g9/kwf099q30o/2939885.mp4,http://dbonline.tech-cdn.top:80/series/ke-vin-0928392083/PZjF6XATTZ/213372.mp4,21:10227',
+    '@Mistérios sem Solução [105177]',
+    '1\t1\tdub\t19:105177/1/1',
+    '1\t2\tdub\t19:105177/1/2',
+  ].join('\n');
+  const eps = parseSantsTVSeriesEpisodes(partM0, 'M - À Caça de um Assassino', '', baseMap);
+  assert.equal(eps['1'].length, 2);
+  assert.equal(
+    eps['1'][0].sources?.[0].url,
+    'https://nixplay.lat/series/saimo-vods/221097/83047/1/1.mp4'
+  );
+  assert.equal(eps['1'][0].sources?.length, 4);
+  // O cabeçalho com [id] casa pelo título (o id não faz parte do nome).
+  const epsMisterios = parseSantsTVSeriesEpisodes(partM0, 'Mistérios sem Solução', '', baseMap);
+  assert.equal(epsMisterios['1'].length, 2);
+  assert.equal(
+    epsMisterios['1'][1].sources?.[0].url,
+    'https://nixplay.lat/series/saimo-vods/221097/105177/1/2.mp4'
+  );
+  assert.equal(extractSeriesTmdbId(partM0, 'Mistérios sem Solução', ''), '105177');
+  assert.equal(extractSeriesTmdbId(partM0, 'M - À Caça de um Assassino', ''), null);
 });

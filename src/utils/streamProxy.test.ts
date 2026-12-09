@@ -180,7 +180,7 @@ test('isBlockedPlaceholderUrl deteta bloqueado.mp4 direto, via proxy e com query
   assert.equal(isBlockedPlaceholderUrl(null), false);
 });
 
-test('isBlockedPlaceholderUrl: qualquer caminho no host do fornecedor é bloqueio (engodo /t/ para UAs de navegador)', () => {
+test('isBlockedPlaceholderUrl: destino tokenizado *.workers.dev/t/ é bloqueio, seja qual for o host (o host roda)', () => {
   // Ficheiro gigante de engodo servido a UAs de navegador — nunca o filme.
   assert.equal(
     isBlockedPlaceholderUrl(
@@ -192,14 +192,30 @@ test('isBlockedPlaceholderUrl: qualquer caminho no host do fornecedor é bloquei
     isBlockedPlaceholderUrl('https://blue-dawn-7934.oo44yryo0fjv.workers.dev/t/123'),
     true
   );
-  // Outro host workers.dev qualquer NÃO é bloqueio (só o do fornecedor).
+  // O host rodou (lively-moon-...): o padrão é o caminho /t/, não o nome.
+  assert.equal(
+    isBlockedPlaceholderUrl(
+      'https://lively-moon-4c4c.dasdqw3r4t56u65yerwewd.workers.dev/t/1796851340.abc/u/LinhaZed099183u/e1.xyz'
+    ),
+    true
+  );
   assert.equal(
     isBlockedPlaceholderUrl('https://outro-qualquer.workers.dev/t/123/filme.mp4'),
-    false
+    true
   );
   assert.equal(
     isBlockedPlaceholderUrl('https://outro-qualquer.workers.dev/bloqueado.mp4'),
     true
+  );
+  // Token gasto: o fornecedor redireciona para manutencao.mp4.
+  assert.equal(
+    isBlockedPlaceholderUrl('https://lively-moon-4c4c.dasdqw3r4t56u65yerwewd.workers.dev/manutencao.mp4'),
+    true
+  );
+  // Mas um workers.dev fora de /t/ e sem nome de bloqueio não é bloqueio.
+  assert.equal(
+    isBlockedPlaceholderUrl('https://outro-qualquer.workers.dev/video/filme.mp4'),
+    false
   );
 });
 

@@ -40,6 +40,7 @@ import { buildRankedSources } from '../utils/catalog';
 import {
   DEFAULT_SANTSTV_CHANNELS_URL,
   DEFAULT_SANTSTV_VOD_URL,
+  extractSeriesTmdbId,
   normalizeSantsTVBaseUrl,
   parseSantsTVCategoriasTxt,
   parseSantsTVChannelsTxt,
@@ -47,12 +48,25 @@ import {
   parseSantsTVIndiceTxt,
   parseSantsTVSeriesEpisodes,
   parseSantsTVSeriesShard,
+  rankSantsTVSources,
   slugifyName,
 } from '../utils/santstvParser';
+import { nixplayMovieUrl, nixplaySeriesUrl, probeNixplayUrl } from '../utils/nixplay';
 import { proxySourceUrl, proxyStreamUrl } from '../utils/streamProxy';
 import { filterSourcesByServers, isItemBlockedByAddonServer } from '../utils/servers';
 
 const FETCH_TIMEOUT_MS = 12000;
+
+/**
+ * Balde de cache de 5 min nos endereços do catálogo (igual a `arquivo()`
+ * do Saimo: `?v=<balde de 5 min>`): sem ele, o navegador/CDN pode servir
+ * um `catalogo.txt`/`indice.txt` antigo e os tokens do catálogo — que
+ * rodam ao longo do dia — chegam já expirados ao player.
+ */
+function cacheBusted(url: string): string {
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}v=${Math.floor(Date.now() / 300000)}`;
+}
 
 export async function fetchText(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<string> {
   const controller = new AbortController();
@@ -155,8 +169,8 @@ export async function fetchSantsTVChannels(
 ): Promise<SantsTVChannelsResult> {
   const base = normalizeSantsTVBaseUrl(channelsUrl, DEFAULT_SANTSTV_CHANNELS_URL);
   const candidates = /\.txt$/i.test(base)
-    ? [base]
-    : [`${base}catalogo.txt`, `${base}canais.txt`, base];
+    ? [cacheBusted(base)]
+    : [cacheBusted(`${base}catalogo.txt`), cacheBusted(`${base}canais.txt`), base];
   const errors: string[] = [];
   const items: MediaItem[] = [];
   const catById = new Map<string, import('../types/media').Category>();
@@ -186,7 +200,7 @@ export async function fetchSantsTVChannels(
 
 export async function fetchSantsTVEpg(channelsUrl: string): Promise<Record<string, EPGProgram[]>> {
   const base = normalizeSantsTVBaseUrl(channelsUrl, DEFAULT_SANTSTV_CHANNELS_URL);
-  const candidates = [`${base}epg.json`, `${base}guia.txt`];
+  const candidates = [cacheBusted(`${base}epg.json`), cacheBusted(`${base}guia.txt`)];
   for (const url of candidates) {
     try {
       const data = await fetchJson(url);
@@ -227,10 +241,10 @@ async function fetchShardText(
   // padrões mais prováveis e desiste em silêncio se nenhum existir.
   const safeLetter = letter === '#' ? '%23' : encodeURIComponent(letter);
   const candidates = [
-    `${base}${kind}-${safeLetter}.txt`,
-    `${base}${kind}/${safeLetter}.txt`,
-    `${base}${safeLetter}-${kind}.txt`,
-    `${base}${safeLetter}.txt`,
+    cacheBusted(`${base}${kind}-${safeLetter}.txt`),
+    cacheBusted(`${base}${kind}/${safeLetter}.txt`),
+    cacheBusted(`${base}${safeLetter}-${kind}.txt`),
+    cacheBusted(`${base}${safeLetter}.txt`),
   ];
   const hit = await firstOk(candidates);
   return hit ? hit.text : null;
@@ -243,7 +257,7 @@ export async function fetchSantsTVVod(vodUrl: string): Promise<SantsTVVodResult>
   const series: MediaItem[] = [];
   const catById = new Map<string, import('../types/media').Category>();
 
-  const indiceHit = await firstOk([`${base}indice.txt`, `${base}index.txt`]);
+  const indiceHit = await firstOk([cacheBusted(`${base}indice.txt`), cacheBusted(`${base}index.txt`)]);
   if (!indiceHit) {
     return { movies, series, categories: [], errors: ['indice.txt do VOD não encontrado'] };
   }
@@ -252,7 +266,7 @@ export async function fetchSantsTVVod(vodUrl: string): Promise<SantsTVVodResult>
   let movieTags = new Map<string, string[]>();
   let seriesTags = new Map<string, string[]>();
   try {
-    const catsText = await fetchText(`${base}categorias.txt`);
+    const catsText = await fetchText(cacheBusted(`${base}categorias.txt`));
     const cats = parseSantsTVCategoriasTxt(catsText);
     movieTags = cats.movieTags;
     seriesTags = cats.seriesTags;
@@ -327,14 +341,156 @@ export async function fetchSantsTVSeriesEpisodesFor(
   vodUrl: string
 ): Promise<Record<string, SantsTVEpisode[]>> {
   const base = normalizeSantsTVBaseUrl(vodUrl, DEFAULT_SANTSTV_VOD_URL);
-  const indiceHit = await firstOk([`${base}indice.txt`, `${base}index.txt`]);
+  const indiceHit = await firstOk([cacheBusted(`${base}indice.txt`), cacheBusted(`${base}index.txt`)]);
   if (!indiceHit) return {};
   const indice = parseSantsTVIndiceTxt(indiceHit.text);
   const name = item.name || item.title || '';
   const letter = (name.trim().charAt(0) || '#').toUpperCase();
-  const shardText = await fetchShardText(base, letter, 'series');
-  if (!shardText) return {};
-  return parseSantsTVSeriesEpisodes(shardText, name, String(item.year || ''), indice.baseMap);
+  // Os episódios NÃO vivem em `series-<letra>.txt` (esse ficheiro só
+  // traz título, ano, pedaço e contagem de episódios): vivem no ficheiro
+  // de episódios `series-<letra>-<pedaço>.txt`, com blocos `@Título` e
+  // linhas `temporada \t episódio \t versão \t urls` — igual a
+  // `episodios()` do vodService do Saimo. O pedaço vem da coluna 3 do
+  // índice (`santstv_part`, já guardado pelo parser da série).
+  const part = Number(item.santstv_part) || 0;
+  const partText = await fetchSeriesPartText(base, letter, part);
+  if (!partText) return {};
+  const eps = parseSantsTVSeriesEpisodes(partText, name, String(item.year || ''), indice.baseMap);
+  if (!Object.keys(eps).length) return {};
+  // Fonte NixPlay determinística por id do TMDB (prioridade #1 do
+  // `/api/stream` do Saimo): episódios que no ficheiro só têm fontes
+  // http bloqueadas ganham a URL `nixplay.lat/series/.../<id>/<t>/<e>`.
+  // O id vem do cabeçalho `@Título [id]`, do item, ou do fichas.txt.
+  const tmdbId =
+    (item._tmdbId ? String(item._tmdbId) : '') ||
+    extractSeriesTmdbId(partText, name, String(item.year || '')) ||
+    (await fetchTmdbIdFromFichas(base, name, String(item.year || '')).catch(() => null));
+  if (tmdbId) {
+    for (const seasonEps of Object.values(eps)) {
+      for (const ep of seasonEps) {
+        const nixUrl = nixplaySeriesUrl(tmdbId, ep.season, ep.episode, 'dub');
+        const hasHttps = (ep.sources || []).some((s) => /^https:/i.test(s.url));
+        const hasNix = (ep.sources || []).some((s) => s.url === nixUrl);
+        if (!hasNix && !hasHttps) {
+          ep.sources = rankSantsTVSources([
+            ...(ep.sources || []),
+            { url: nixUrl, kind: 'video' as const },
+          ]);
+        }
+      }
+    }
+  }
+  return eps;
+}
+
+/** Texto do ficheiro de episódios `series-<letra>-<pedaço>.txt`. */
+async function fetchSeriesPartText(
+  base: string,
+  letter: string,
+  part: number
+): Promise<string | null> {
+  const safeLetter = letter === '#' ? '%23' : encodeURIComponent(letter);
+  const hit = await firstOk([cacheBusted(`${base}series-${safeLetter}-${part}.txt`)]);
+  return hit ? hit.text : null;
+}
+
+/**
+ * Id do TMDB de um título no `fichas.txt` do catálogo (linhas
+ * `f|s \t título \t id \t pôster \t gêneros`), igual a `buscarNoCatalogo`
+ * do Saimo: o título é normalizado (sem acentos, só alfanuméricos) e o
+ * ano entre parênteses no título é ignorado no casamento. O ficheiro é
+ * lido uma vez por base e fica em memória.
+ */
+const fichasCache = new Map<string, Promise<Map<string, Array<{ id: string; year: string }>> | null>>();
+
+function normalizeFichasTitle(title: string): string {
+  return String(title || '')
+    .replace(/\s*\(\d{4}\)\s*$/, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function fichasYear(title: string): string {
+  return String(title || '').match(/\((\d{4})\)\s*$/)?.[1] || '';
+}
+
+export async function fetchTmdbIdFromFichas(
+  vodBase: string,
+  title: string,
+  year?: string | number | null
+): Promise<string | null> {
+  const base = normalizeSantsTVBaseUrl(vodBase, DEFAULT_SANTSTV_VOD_URL);
+  let cached = fichasCache.get(base);
+  if (!cached) {
+    cached = (async () => {
+      try {
+        const text = await fetchText(cacheBusted(`${base}fichas.txt`));
+        const map = new Map<string, Array<{ id: string; year: string }>>();
+        for (const line of text.split('\n')) {
+          const p = line.split('\t');
+          if (p.length < 3) continue;
+          const kind = (p[0] || '').trim();
+          if (kind !== 'f' && kind !== 's') continue;
+          const t = (p[1] || '').trim();
+          const id = (p[2] || '').trim();
+          if (!t || !/^\d+$/.test(id)) continue;
+          const key = normalizeFichasTitle(t);
+          if (!key) continue;
+          const list = map.get(key) || [];
+          list.push({ id, year: fichasYear(t) });
+          map.set(key, list);
+        }
+        return map;
+      } catch {
+        return null;
+      }
+    })();
+    fichasCache.set(base, cached);
+  }
+  const map = await cached;
+  if (!map) return null;
+  const candidates = map.get(normalizeFichasTitle(title)) || [];
+  if (!candidates.length) return null;
+  const wantedYear = String(year || '').trim();
+  return (
+    candidates.find((c) => wantedYear && c.year === wantedYear)?.id ||
+    candidates[0].id
+  );
+}
+
+/**
+ * Fonte NixPlay determinística de um filme por id do TMDB (prioridade #1
+ * do `/api/stream` do Saimo): tenta a versão preferida do item e, se a
+ * sonda disser que não existe, a outra versão. A sonda falha aberta
+ * (sem rede, a URL é entregue e o player decide). Devolve no máximo
+ * uma fonte; vazio quando não há id do TMDB ou nenhuma versão existe.
+ */
+export async function fetchNixplayMovieFallback(
+  vodBase: string,
+  item: MediaItem
+): Promise<StreamSource[]> {
+  const tmdbId =
+    (item._tmdbId ? String(item._tmdbId) : '') ||
+    (await fetchTmdbIdFromFichas(
+      vodBase,
+      item.name || item.title || '',
+      String(item.year || '')
+    ).catch(() => null));
+  if (!tmdbId || !/^\d+$/.test(tmdbId)) return [];
+  const langs = (item.santstv_sources || []).map((s) => (s.language || '').toLowerCase());
+  const preferred = langs.length > 0 && langs.every((l) => l === 'leg') ? 'leg' : 'dub';
+  const versions: Array<'dub' | 'leg'> = preferred === 'leg' ? ['leg', 'dub'] : ['dub', 'leg'];
+  for (const version of versions) {
+    const url = nixplayMovieUrl(tmdbId, version);
+    if ((item.santstv_sources || []).some((s) => s.url === url)) continue;
+    const exists = await probeNixplayUrl(url);
+    if (exists) {
+      return [{ url, kind: 'video' as const, label: 'Fonte 1', language: version }];
+    }
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------------------

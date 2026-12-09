@@ -48,7 +48,7 @@ export function normalizeSantsTVBaseUrl(input: string, fallback: string): string
 }
 
 /** Ordena fontes: https primeiro, sem referer antes das protegidas. */
-function rankSantsTVSources(sources: StreamSource[]): StreamSource[] {
+export function rankSantsTVSources(sources: StreamSource[]): StreamSource[] {
   return sources
     .map((s, i) => ({ s, i }))
     .sort((a, b) => {
@@ -430,6 +430,42 @@ export function parseSantsTVSeriesShard(
   return items;
 }
 
+/** Tira o id do TMDB entre colchetes do fim do título do cabeçalho. */
+export function stripSeriesHeaderTmdbId(rawName: string): string {
+  return String(rawName || '').replace(/\s*\[\d+\]\s*$/, '').trim();
+}
+
+/**
+ * Id do TMDB do cabeçalho `@Título [id]` do ficheiro de episódios da
+ * série (ou null, quando o cabeçalho não traz o id). É o mesmo id que o
+ * Saimo usa para a URL determinística do NixPlay de cada episódio.
+ */
+export function extractSeriesTmdbId(
+  partText: string,
+  seriesName: string,
+  year: string
+): string | null {
+  const wantedName = String(seriesName || '').trim().toLowerCase();
+  const wantedYear = String(year || '').trim();
+  for (const rawLine of String(partText || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('@')) continue;
+    const header = line.slice(1).split('\t');
+    const rawName = (header[0] || '').trim();
+    const match = /\s*\[(\d+)\]\s*$/.exec(rawName);
+    if (!match) continue;
+    const headerName = stripSeriesHeaderTmdbId(rawName).toLowerCase();
+    const headerYear = (header[1] || '').trim();
+    if (
+      headerName === wantedName &&
+      (wantedYear ? headerYear === wantedYear : !headerYear)
+    ) {
+      return match[1];
+    }
+  }
+  return null;
+}
+
 export function parseSantsTVSeriesEpisodes(
   shardText: string,
   seriesName: string,
@@ -446,7 +482,10 @@ export function parseSantsTVSeriesEpisodes(
     if (!line) continue;
     if (line.startsWith('@')) {
       const header = line.slice(1).split('\t');
-      const headerName = (header[0] || '').trim().toLowerCase();
+      // O cabeçalho pode trazer o id do TMDB entre colchetes
+      // ("@Mistérios sem Solução [105177]") ou o ano por tabulador
+      // ("@Mob Psycho 100\t2016"): nenhum dos dois faz parte do título.
+      const headerName = stripSeriesHeaderTmdbId((header[0] || '').trim()).toLowerCase();
       const headerYear = (header[1] || '').trim();
       inSection =
         headerName === wantedName &&

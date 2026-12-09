@@ -80,6 +80,7 @@ import {
   fetchJson,
   fetchSantsTVSeriesEpisodesFor,
   fetchStremioMetaEpisodes,
+  fetchNixplayMovieFallback,
   fetchText,
   findStremioTitleMatch,
   loadSantsTVCatalogs,
@@ -761,6 +762,25 @@ export default function App(): React.ReactElement {
         sources = resolveItemSources(item, disabledServers);
         blockedByServerFilter = unfiltered.length > 0 && sources.length === 0;
       }
+      // Fallback NixPlay por id do TMDB (prioridade #1 do `/api/stream`
+      // do Saimo): filmes que na lista só têm fontes http bloqueadas
+      // podem existir no NixPlay com o mesmo id — a URL determinística é
+      // sondada antes de entrar. Só depois, sem NixPlay, o fallback
+      // Stremio por título. Nunca contorna o filtro de servidores.
+      if (
+        !episode &&
+        view === 'filmes' &&
+        !item.addon_id &&
+        !blockedByServerFilter &&
+        (sources.length === 0 || sources.every((s) => isBlockedPlaceholderUrl(s.url)))
+      ) {
+        const nix = await fetchNixplayMovieFallback(listSources.vodUrl, item);
+        const nixFiltered = filterSourcesByServers(nix, disabledServers);
+        if (nixFiltered.length) {
+          sources = nixFiltered;
+          episodeSources = undefined;
+        }
+      }
       // Fallback Stremio (só filmes/séries, sem episódio): sem fontes
       // úteis na lista atual — vazias ou só placeholders de bloqueio —
       // tentar o mesmo título (+ano) num addon Stremio ativo já
@@ -807,7 +827,7 @@ export default function App(): React.ReactElement {
         setLastLiveChannel({ id: entry.id, name: entry.name });
       }
     },
-    [stremioAddons, guideChannel, activeChannelId, recordHistory, disabledServers, catalogs, fetchStremioItemStreams]
+    [stremioAddons, guideChannel, activeChannelId, recordHistory, disabledServers, catalogs, fetchStremioItemStreams, listSources]
   );
 
   const playLastChannel = useCallback(() => {
@@ -931,9 +951,9 @@ export default function App(): React.ReactElement {
       } else {
         eps = await fetchSantsTVSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
         if (!Object.keys(eps).length) {
-          // Sem episódios na lista Saimo (os shards não publicam as
-          // secções '@'): tentar o mesmo título (+ano) num addon Stremio
-          // ativo já carregado.
+          // Sem episódios no ficheiro de episódios da lista Saimo:
+          // tentar o mesmo título (+ano) num addon Stremio ativo já
+          // carregado.
           const match = findStremioTitleMatch(
             catalogs.series.items,
             item.name || item.title || '',

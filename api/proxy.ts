@@ -160,26 +160,34 @@ function originOf(req: any): string {
 
 /**
  * Placeholder de "bloqueado" do fornecedor de VOD: os mp4 http da lista
- * (encontreaquix.org / dbonline.tech-cdn.top) redirecionam todos para o
+ * (encontreaquix.org / dbonline.tech-cdn.top) redirecionam todos para um
  * host workers.dev do fornecedor. A UAs não-navegador ele serve o ficheiro
  * `bloqueado.mp4` (~99 KB); a UAs de navegador (a do proxy e a do <video>)
  * serve um ficheiro gigante de engodo em
  * `/t/<token>/u/Teste-Completo.24Horas-U8Up/...` — tamanho diferente a cada
- * pedido, sem moov útil, nunca o filme pedido. Por isso, nesse host
- * QUALQUER caminho é bloqueio; fora dele, só `/bloqueado.mp4`. Deteta-se
- * pela URL FINAL (depois dos redirecionamentos, em upstream.url) e
- * responde-se 502, para o player tratar a fonte como falhada e passar à
- * próxima.
+ * pedido, sem moov útil, nunca o filme pedido — ou redireciona para
+ * `manutencao.mp4` quando o token já foi gasto. O host RODA (observado:
+ * `blue-dawn-7934...`, depois `lively-moon-4c4c...`, e o próprio Saimo tem
+ * outro, `dark-glade-b156...`, já desatualizado no `resolve-vod` dele),
+ * por isso a regra NÃO é o nome do host: é o padrão do destino
+ * tokenizado (`*.workers.dev` + caminho `/t/`) e os nomes de ficheiro de
+ * bloqueio. Nenhum filme real verificado veio de um URL
+ * `*.workers.dev/t/...` — os reais vêm do NixPlay (R2) e do z.newlive.
+ * Deteta-se pela URL FINAL (depois dos redirecionamentos, em
+ * upstream.url) e responde-se 502, para o player tratar a fonte como
+ * falhada e passar à próxima.
  */
-const BLOCKED_PLACEHOLDER_HOST = 'blue-dawn-7934.oo44yryo0fjv.workers.dev';
-
 function isBlockedPlaceholderUrl(raw: string): boolean {
   try {
     const parsed = new URL(String(raw || '').trim());
-    if (parsed.hostname.toLowerCase() === BLOCKED_PLACEHOLDER_HOST) return true;
-    return /(^|\/)bloqueado\.mp4$/i.test(parsed.pathname);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname;
+    if (/(^|\/)bloqueado\.mp4$/i.test(path)) return true;
+    if (/(^|\/)manutencao\.mp4$/i.test(path)) return true;
+    if (host.endsWith('.workers.dev') && /^\/t\//i.test(path)) return true;
+    return false;
   } catch {
-    return /(^|\/)bloqueado\.mp4(\?|$)/i.test(String(raw || ''));
+    return /(^|\/)(bloqueado|manutencao)\.mp4(\?|$)/i.test(String(raw || ''));
   }
 }
 

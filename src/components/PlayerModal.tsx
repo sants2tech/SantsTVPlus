@@ -701,6 +701,27 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     showControls();
   }, [showControls, mutedAutoplay]);
 
+  // Arranque silenciado (igual ao MoviePlayer do Saimo): assim que o
+  // utilizador clicar, tocar ou apertar qualquer tecla — em qualquer
+  // lugar, não só no vídeo — o som volta. O ouvinte é de uma só vez e
+  // é limpo quando o estado muda ou o player fecha.
+  useEffect(() => {
+    if (!mutedAutoplay) return;
+    const unmute = () => {
+      const video = videoRef.current;
+      if (video) video.muted = false;
+      setMutedAutoplay(false);
+    };
+    window.addEventListener('click', unmute, { once: true, capture: true });
+    window.addEventListener('keydown', unmute, { once: true, capture: true });
+    window.addEventListener('touchstart', unmute, { once: true, capture: true });
+    return () => {
+      window.removeEventListener('click', unmute, true);
+      window.removeEventListener('keydown', unmute, true);
+      window.removeEventListener('touchstart', unmute, true);
+    };
+  }, [mutedAutoplay]);
+
   // Toque no overlay "Toque para reproduzir": é um gesto do utilizador,
   // por isso o play() com som já é permitido — e o watchdog volta a
   // armar, porque o vídeo passa a ter de andar.

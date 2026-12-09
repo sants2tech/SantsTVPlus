@@ -290,6 +290,44 @@ test('proxy responde 502 quando o mp4 final é o engodo /t/ no host do fornecedo
   }
 });
 
+test('proxy responde 502 quando o engodo /t/ está no host NOVO do fornecedor (o host roda)', async () => {
+  const originalFetch = globalThis.fetch;
+  (globalThis as any).fetch = async () => ({
+    ok: true,
+    status: 200,
+    // O host rodou de blue-dawn-... para lively-moon-...: a regra é o
+    // caminho /t/ em *.workers.dev, não o nome do host.
+    url: 'https://lively-moon-4c4c.dasdqw3r4t56u65yerwewd.workers.dev/t/1796851340.abc/u/LinhaZed099183u/e1.xyz',
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-type' ? 'video/mp4' : null,
+    },
+    text: async () => '',
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0, 0, 0, 1]));
+        controller.close();
+      },
+    }),
+  });
+  try {
+    const { res, calls } = mockRes();
+    await handler(
+      {
+        method: 'GET',
+        query: { url: 'http://dbonline.tech-cdn.top:80/movie/x/y/123.mp4' },
+        headers: {},
+      },
+      res
+    );
+    assert.equal(calls.status, 502);
+    assert.match(String((calls.body as { error?: string })?.error || ''), /bloqueada/i);
+    assert.equal(calls.chunks.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('proxy responde 502 quando a própria URL pedida já é bloqueado.mp4', async () => {
   const originalFetch = globalThis.fetch;
   (globalThis as any).fetch = async () => ({
