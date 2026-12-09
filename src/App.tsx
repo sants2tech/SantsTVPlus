@@ -421,6 +421,13 @@ export default function App(): React.ReactElement {
     if (channel) void playItem(channel, 'canais');
   }, [lastLiveChannel, allChannels, playItem]);
 
+  // Minimizar o player: fecha o ecrã inteiro e mantém o canal no MiniLivePlayer.
+  const handleMinimizePlayer = useCallback(() => {
+    if (!playing) return;
+    if (playing.view === 'canais') setGuideChannel(playing.item);
+    setPlaying(null);
+  }, [playing]);
+
   const handlePlayerProgress = useCallback(
     (seconds: number, duration: number) => {
       if (!playing) return;
@@ -865,7 +872,7 @@ export default function App(): React.ReactElement {
 
       <MobileBottomNav activeView={view} onSelectView={(v) => selectView(v)} />
 
-      {guideChannel && view === 'canais' && !playing && (
+      {guideChannel && !playing && (
         <MiniLivePlayer
           channel={guideChannel}
           playUrl={resolveItemSources(guideChannel)[0]?.url}
@@ -901,12 +908,16 @@ export default function App(): React.ReactElement {
               ? epgByChannelId[itemId(playing.item)] || null
               : null
           }
+          channels={visibleChannels}
+          categories={catalogs.canais.categories}
+          epgMap={epgMap}
+          epgByChannelId={epgByChannelId}
+          favoriteIds={favoriteIds}
           onClose={() => setPlaying(null)}
           onToggleFavorite={toggleFavorite}
-          onOpenGuide={() => {
-            setPlaying(null);
-            selectView('canais');
-          }}
+          onZapChannel={(ch) => void playItem(ch, 'canais')}
+          onSelectGuideChannel={(ch) => setGuideChannel(ch)}
+          onMinimize={handleMinimizePlayer}
           onProgress={handlePlayerProgress}
         />
       )}
