@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { ChevronLeft, ChevronRight, Lock, Play, Star, X } from 'lucide-react';
 import type { EPGResult, MediaItem, MediaKind } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
+import { useEnrichedItems } from '../utils/posterCache';
 import { elapsedProgramPercent, formatEPGTime, getCurrentAndNextEPG, programTitleText } from '../utils/epg';
 import { MediaImage } from './MediaImage';
 
@@ -33,8 +34,10 @@ export const ContentRail: React.FC<ContentRailProps> = ({
   onRemoveHistory,
 }) => {
   const scrollerRef = useRef<HTMLDivElement>(null);
+  // Posters dos filmes/séries do carrossel (só estes itens, via /api/poster).
+  const enrichedItems = useEnrichedItems(items, view);
 
-  if (!items.length) return null;
+  if (!enrichedItems.length) return null;
 
   const scrollByAmount = (direction: -1 | 1) => {
     const el = scrollerRef.current;
@@ -76,7 +79,7 @@ export const ContentRail: React.FC<ContentRailProps> = ({
           ref={scrollerRef}
           className="flex gap-3 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth touch-pan-x py-1 px-0.5"
         >
-          {items.map((item) => {
+          {enrichedItems.map((item) => {
             const id = itemId(item);
             const name = itemName(item);
             const img = itemImg(item);

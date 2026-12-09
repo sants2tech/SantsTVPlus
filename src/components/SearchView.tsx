@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Play, Search, Star, X } from 'lucide-react';
 import type { MediaItem, MediaKind } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
+import { useEnrichedItems } from '../utils/posterCache';
 import { MediaImage } from './MediaImage';
 
 interface SearchViewProps {
@@ -29,6 +30,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
     if (scope === 'all') return results;
     return results.filter((it) => (it._view || 'filmes') === scope);
   }, [results, scope]);
+
+  // Posters dos resultados visíveis (máx. 96, via /api/poster).
+  const enrichedResults = useEnrichedItems(scopedResults.slice(0, 96), 'filmes');
 
   return (
     <section
@@ -110,7 +114,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-            {scopedResults.slice(0, 96).map((item) => {
+            {enrichedResults.map((item) => {
               const id = itemId(item);
               const name = itemName(item);
               const view = item._view || 'filmes';

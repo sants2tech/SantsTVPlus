@@ -2,6 +2,7 @@ import React from 'react';
 import { Clock, Play, Trash2, Tv, X } from 'lucide-react';
 import type { MediaItem, MediaKind, RecentChannel } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
+import { useEnrichedItems } from '../utils/posterCache';
 import { MediaImage } from './MediaImage';
 
 interface HistoryViewProps {
@@ -24,6 +25,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   onClearHistory,
 }) => {
   const totalCount = historyItems.length + recentChannels.length;
+  // Posters dos filmes/séries do histórico (só estes, via /api/poster).
+  const enrichedHistory = useEnrichedItems(historyItems, 'filmes');
 
   return (
     <section
@@ -114,7 +117,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   <span>Filmes e séries em andamento</span>
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                  {historyItems.map((item) => {
+                  {enrichedHistory.map((item) => {
                     const id = itemId(item);
                     const name = itemName(item);
                     const view = item._view || 'filmes';

@@ -1,4 +1,5 @@
 import type { CatalogMap, Category, MediaItem, MediaKind, StreamSource } from '../types/media';
+import { channelLogoFor } from './channelLogos';
 
 export const adultCategoryRegex =
   /adult(?:o|a|os|as|s)?|\b(?:18\s*\+|\+\s*18|mais\s*18)\b|\bxxx+\b|\b(?:porn|porno|pornografia|pornô|hentai)\b|\b(?:er[oó]tic|erotic|sensual|sexo|sexual|nude|nudes|nudist|naked)\w*|\b(?:onlyfans|olyfans|fansly)\b|\b(?:safada|safados|ninfeta|tarado|tarados|masturb|fetiche|fetish|prostitut|acompanhante)\w*|\bhot\s*(?:club|girls?|videos?)\b/i;
@@ -21,7 +22,15 @@ export function itemName(item: MediaItem | null | undefined): string {
 
 export function itemImg(item: MediaItem | null | undefined): string {
   if (!item) return '';
-  return item.stream_icon || item.cover || item.movie_image || '';
+  return (
+    item.stream_icon ||
+    item.cover ||
+    item.movie_image ||
+    // Canais sem `logo:` no catálogo: mapa de logos oficiais (TNT Sports,
+    // Prime Video). Não inventa logos — fora do mapa, devolve '' e o
+    // MediaImage mostra o emblema de letras.
+    channelLogoFor(itemName(item))
+  );
 }
 
 export function isKidsCategoryName(name: string | undefined | null): boolean {

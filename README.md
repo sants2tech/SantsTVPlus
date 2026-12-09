@@ -55,6 +55,32 @@ npm run lint     # tsc --noEmit
 - `SantsTV.html` (ficheiro único, ~1,7 MB) é gerado pelo build em
   `dist/SantsTV.html` e também pode ser descarregado nas Configurações.
 
+## Posters de filmes e séries (`/api/poster`)
+
+Os shards VOD do catálogo não trazem poster nenhum. O site procura o poster
+em `/api/poster?title=...&year=...&kind=movie|tv` (função serverless, sem
+chave no código):
+
+- **TMDB** (melhor casamento, títulos em português): só quando a variável
+  `TMDB_API_KEY` está definida. Na Vercel: projeto → **Settings →
+  Environment Variables** → criar `TMDB_API_KEY` com a chave da conta em
+  [themoviedb.org](https://www.themoviedb.org/) (gratuita) → **Redeploy**.
+  Sem a chave, o site continua a funcionar com as fontes gratuitas abaixo.
+- **Filmes sem TMDB:** iTunes Search API (sem chave).
+- **Séries sem TMDB:** TVMaze (sem chave).
+
+Só se procura o poster dos itens que estão no ecrã (página atual, carrossel,
+detalhe), no máximo 4 pedidos em simultâneo; os resultados ficam em cache
+(memória + localStorage, 500). Quando nada casa (título e ano têm de casar),
+o cartão de título mantém-se — nunca se mostra um poster errado.
+
+## Logos de canais
+
+O `MediaImage` tenta o URL original (http→https), depois o proxy
+`images.weserv.nl` e só depois o emblema de letras. Os 5 canais sem `logo:`
+no catálogo (TNT Sports 2/3/4, ESTADIO TNT SPORT 02 PPV, PRIME VIDEO 01)
+usam logos oficiais do Wikimedia Commons (ver `src/utils/channelLogos.ts`).
+
 ## Atenção antes de publicar (repositório público)
 
 - **`firebase-applet-config.json` veio no export do AI Studio** (projeto

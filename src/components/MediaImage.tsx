@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Film } from 'lucide-react';
+import { buildWeservUrl, upgradeImageUrlToHttps } from '../utils/imageProxy';
 
 interface MediaImageProps {
   src?: string;
@@ -156,11 +157,24 @@ export const MediaImage: React.FC<MediaImageProps> = ({
   className = 'w-full h-full object-cover',
   fallbackClassName = 'w-7 h-7 text-[#687082]',
 }) => {
+  // Cadeia de tentativas antes do fallback: 0 = URL original (com http->
+  // https), 1 = mesma imagem via proxy images.weserv.nl (salva hosts que
+  // bloqueiam hotlinking), 2 = falhou tudo -> emblema/cartão de título.
+  const [stage, setStage] = useState(0);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setStage(0);
     setFailed(false);
   }, [src]);
+
+  const directUrl = src ? upgradeImageUrlToHttps(src) : '';
+  const currentUrl = stage === 0 ? directUrl : buildWeservUrl(directUrl);
+
+  const handleError = () => {
+    if (stage === 0) setStage(1);
+    else setFailed(true);
+  };
 
   if (!src || failed) {
     if (kind === 'canais') {
@@ -204,12 +218,12 @@ export const MediaImage: React.FC<MediaImageProps> = ({
 
   return (
     <img
-      src={src}
+      src={currentUrl}
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"
       className={className}
-      onError={() => setFailed(true)}
+      onError={handleError}
     />
   );
 };

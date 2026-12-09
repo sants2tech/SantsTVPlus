@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, Play, Star } from 'lucide-react';
 import type { Category, MediaItem, MediaKind } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
+import { useEnrichedItems } from '../utils/posterCache';
 import { simplifyCategoryLabel } from '../utils/iptvFallback';
 import { MediaImage } from './MediaImage';
 
@@ -50,6 +51,9 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
   }, [selectedCategoryId, items.length, title]);
 
   const displayedItems = useMemo(() => items.slice(0, visibleCount), [items, visibleCount]);
+  // Posters: os shards VOD não trazem imagem; procura-se o poster (via
+  // /api/poster) só dos itens desta página, no máximo 4 em simultâneo.
+  const enrichedItems = useEnrichedItems(displayedItems, defaultView);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -164,13 +168,13 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
 
       {/* Scrollable Internal Poster Grid */}
       <div className="flex-1 min-h-0 overflow-y-auto sants-scroll px-4 sm:px-6 lg:px-8 py-5">
-        {!displayedItems.length ? (
+        {!enrichedItems.length ? (
           <div className="py-16 px-4 text-center rounded-2xl bg-[#11182A] border border-white/[0.07] text-[#8E9BB8] text-sm">
             {emptyMessage}
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 gap-3.5 sm:gap-4">
-            {displayedItems.map((item) => {
+            {enrichedItems.map((item) => {
               const id = itemId(item);
               const name = itemName(item);
               const img = itemImg(item);

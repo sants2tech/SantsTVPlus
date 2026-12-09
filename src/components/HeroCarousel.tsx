@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Info, Play, Plus, Tv } from 'lucide-react';
 import type { MediaItem, MediaKind } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
+import { useEnrichedItems } from '../utils/posterCache';
 
 interface HeroSlide {
   item: MediaItem;
@@ -19,7 +20,7 @@ interface HeroCarouselProps {
 }
 
 export const HeroCarousel: React.FC<HeroCarouselProps> = ({
-  slides,
+  slides: slidesProp,
   favoriteIds,
   lastChannel,
   onOpenDetail,
@@ -30,6 +31,15 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [imgFailed, setImgFailed] = useState(false);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Posters dos destaques (só estes, via /api/poster). O `item` de cada
+  // slide passa a trazer `cover` quando o poster resolve.
+  const slideItems = useMemo(() => slidesProp.map((s) => s.item), [slidesProp]);
+  const enrichedSlideItems = useEnrichedItems(slideItems, 'filmes');
+  const slides = useMemo(
+    () => slidesProp.map((s, i) => ({ ...s, item: enrichedSlideItems[i] || s.item })),
+    [slidesProp, enrichedSlideItems]
+  );
 
   useEffect(() => {
     if (slides.length <= 1) return;

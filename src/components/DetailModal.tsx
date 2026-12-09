@@ -8,6 +8,7 @@ import React, { useEffect, useState } from 'react';
 import { Ban, Check, Play, Plus, X } from 'lucide-react';
 import type { MediaItem, MediaKind, SantsTVEpisode } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
+import { useEnrichedItems } from '../utils/posterCache';
 import { MediaImage } from './MediaImage';
 
 export interface DetailModalProps {
@@ -38,11 +39,18 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   onClose,
 }) => {
   const [season, setSeason] = useState<string | null>(null);
-  const title = itemName(item);
-  const image = itemImg(item);
-  const year = item.releasedate || item.releaseDate || item.year || '';
-  const genre = item.genre || (item.genres || []).slice(0, 3).join(', ');
-  const summary = String(item.plot || item.description || item.overview || '').trim();
+  // Poster do item + relacionados (só estes, via /api/poster). Sem poster,
+  // mantém-se o cartão "Sem imagem".
+  const enriched = useEnrichedItems([item, ...related], view);
+  const enrichedItem = enriched[0] || item;
+  const enrichedRelated = enriched.slice(1);
+  const title = itemName(enrichedItem);
+  const image = itemImg(enrichedItem);
+  const year = enrichedItem.releasedate || enrichedItem.releaseDate || enrichedItem.year || '';
+  const genre = enrichedItem.genre || (enrichedItem.genres || []).slice(0, 3).join(', ');
+  const summary = String(
+    enrichedItem.plot || enrichedItem.description || enrichedItem.overview || ''
+  ).trim();
   const seasons = episodes ? Object.keys(episodes).sort((a, b) => Number(a) - Number(b)) : [];
   const activeSeason = season || seasons[0];
   const seasonEpisodes = activeSeason && episodes ? episodes[activeSeason] || [] : [];
@@ -73,7 +81,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           <div>
             <h2 className="font-display text-2xl font-extrabold text-white">{title}</h2>
             <p className="text-xs text-[#8E9BB8] mt-1">
-              {[year ? String(year).slice(0, 4) : '', genre, item.rating ? `★ ${item.rating}` : '', item.category_name].filter(Boolean).join(' · ')}
+              {[year ? String(year).slice(0, 4) : '', genre, enrichedItem.rating ? `★ ${enrichedItem.rating}` : '', enrichedItem.category_name].filter(Boolean).join(' · ')}
             </p>
             {summary && <p className="text-sm text-[#F4F7FF]/85 mt-3 leading-relaxed">{summary}</p>}
           </div>
@@ -81,14 +89,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => onPlay(item, view)}
+              onClick={() => onPlay(enrichedItem, view)}
               className="px-5 py-2.5 rounded-xl bg-[#286BFF] hover:bg-[#3B7BFF] text-white text-sm font-bold flex items-center gap-2 cursor-pointer"
             >
               <Play className="w-4 h-4" /> {view === 'canais' ? 'Assistir ao vivo' : 'Reproduzir'}
             </button>
             <button
               type="button"
-              onClick={() => onToggleFavorite(item, view)}
+              onClick={() => onToggleFavorite(enrichedItem, view)}
               className="px-4 py-2.5 rounded-xl bg-[#17213B] hover:bg-white/10 text-white text-sm font-semibold flex items-center gap-2 cursor-pointer"
             >
               {isFavorite ? <Check className="w-4 h-4 text-[#16D9C0]" /> : <Plus className="w-4 h-4" />}
@@ -111,7 +119,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               {!episodes && onLoadEpisodes && (
                 <button
                   type="button"
-                  onClick={() => onLoadEpisodes(item)}
+                  onClick={() => onLoadEpisodes(enrichedItem)}
                   className="px-4 py-2.5 rounded-xl bg-[#17213B] hover:bg-[#286BFF] text-white text-sm font-semibold cursor-pointer"
                 >
                   Carregar episódios
@@ -140,7 +148,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     <li key={`${ep.season}-${ep.episode}`}>
                       <button
                         type="button"
-                        onClick={() => onPlay(item, view, ep)}
+                        onClick={() => onPlay(enrichedItem, view, ep)}
                         className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#17213B] hover:bg-[#286BFF]/25 text-left cursor-pointer"
                       >
                         <span className="text-sm font-semibold text-white">
@@ -158,11 +166,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             </div>
           )}
 
-          {related.length > 0 && (
+          {enrichedRelated.length > 0 && (
             <div>
               <h3 className="font-display font-bold text-white mb-2">Relacionados</h3>
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
-                {related.slice(0, 8).map((rel) => (
+                {enrichedRelated.slice(0, 8).map((rel) => (
                   <button
                     key={itemId(rel) || rel.name}
                     type="button"

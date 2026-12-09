@@ -130,6 +130,17 @@ async function startServer() {
     }
   });
 
+  // Posters (dev local; na Vercel é api/poster.ts). Delega para o mesmo
+  // handler da função serverless, para o comportamento ser idêntico.
+  app.get('/api/poster', async (req, res) => {
+    try {
+      const { default: posterHandler } = await import('./api/poster.ts');
+      await posterHandler(req, res);
+    } catch {
+      res.status(502).json({ poster: null, source: null });
+    }
+  });
+
   app.options('/api/embedtv/:resource', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
