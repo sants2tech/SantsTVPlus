@@ -1401,6 +1401,13 @@ export default function App(): React.ReactElement {
           episodesSourceLabel={detailEpisodesSource}
           noEpisodesHint={detailNoEpisodesHint}
           onLoadEpisodes={detail.view === 'series' ? (item) => void loadDetailEpisodes(item) : undefined}
+          onAddStremioAddon={() => {
+            // A lista Saimo não traz episódios: o caminho é um addon
+            // Stremio — abrir a lista de addons para o utilizador adicionar
+            // um (nada pré-instalado, o utilizador escolhe o manifesto).
+            setDetail(null);
+            selectView('addons');
+          }}
           onPlay={(item, v, episode) => void playItem(item, v, episode)}
           onOpenItem={(item, v) => openDetail(item, v)}
           onToggleFavorite={toggleFavorite}

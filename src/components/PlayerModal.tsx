@@ -67,10 +67,9 @@ import { itemId, itemImg, itemName } from '../utils/catalog';
 import {
   extractProxiedUrl,
   isBlockedPlaceholderUrl,
-  isProxyUrl,
-  probeProxyBlocked,
   proxySourceUrl,
 } from '../utils/streamProxy';
+import { startVideoPlayback } from '../utils/videoAutoplay';
 import { serverKeyForSource } from '../utils/servers';
 import { MediaImage } from './MediaImage';
 import { LiveTVGuide } from './LiveTVGuide';
@@ -168,10 +167,13 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [isStalled, setIsStalled] = useState(false);
   const [resolvingEmbed, setResolvingEmbed] = useState(false);
   const [status, setStatus] = useState('A ligar…');
-  // Fontes saltadas por serem o placeholder de bloqueio, nesta abertura
-  // (ver preflight em loadSource): serve para saber se TODAS as fontes
-  // do título foram bloqueadas pelo fornecedor.
-  const [blockedSkippedCount, setBlockedSkippedCount] = useState(0);
+  // Arranque com som bloqueado pelo autoplay do navegador: o vídeo está
+  // a tocar silenciado (o utilizador ativa o som com um toque) e o
+  // watchdog NÃO pode declarar a fonte parada por causa disso.
+  const [mutedAutoplay, setMutedAutoplay] = useState(false);
+  // Nem silenciado arrancou: o player espera por um toque do utilizador
+  // ("Toque para reproduzir") e o watchdog NÃO dispara entretanto.
+  const [needsGesture, setNeedsGesture] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
@@ -221,12 +223,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     () => rawSources.filter((s) => !isBlockedPlaceholderUrl(s.url)),
     [rawSources]
   );
-  // Todas as fontes do título foram bloqueadas pelo fornecedor: as que
-  // já vinham como placeholder + as saltadas pelo preflight.
-  const allBlocked =
-    rawSources.length > 0 &&
-    rawSources.length - effectiveSources.length + blockedSkippedCount >=
-      rawSources.length;
+  // Todas as fontes do título já vinham como placeholder de bloqueio
+  // (URL no host do fornecedor ou a terminar em bloqueado.mp4): o filtro
+  // acima removeu-as a todas. O proxy também rejeita estas fontes com
+  // 502 — é ele que deteta o bloqueio na URL final (depois dos redirects).
+  const allBlocked = rawSources.length > 0 && effectiveSources.length === 0;
   const currentSource = effectiveSources[sourceIndex] || effectiveSources[0];
   const title = itemName(item);
   const { current: currentProgram, next: nextProgram } = getCurrentAndNextEPG(epg);
@@ -428,6 +429,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       }
       attemptRef.current.attempt += 1;
       setIsStalled(false);
+      setMutedAutoplay(false);
+      setNeedsGesture(false);
       setStatus('A ligar…');
       startedRef.current = false;
       openedAtRef.current = Date.now();
@@ -499,31 +502,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       const hlsCandidate = extractProxiedUrl(playUrl) || playUrl;
       const isHls =
         /\.m3u8(\?|$)/i.test(hlsCandidate) || /\.m3u8(\?|$)/i.test(source.url);
-      // mp4 por proxy: despistar o placeholder "bloqueado" ANTES de o
-      // <video> o tocar como se fosse o filme (é um mp4 válido de ~99 KB).
-      // O proxy responde 502 com erro de bloqueio; nesse caso salta-se a
-      // fonte sem gastar a repetição de 3 s. Fail-open: qualquer outro
-      // resultado (206, outro 502, timeout) toca normalmente e o erro
-      // normal decide — o preflight nunca pode bloquear um vídeo bom.
-      if (!isHls && isProxyUrl(playUrl)) {
-        let blocked = false;
-        try {
-          blocked = await probeProxyBlocked(playUrl);
-        } catch {
-          blocked = false;
-        }
-        if (blocked) {
-          setBlockedSkippedCount((c) => c + 1);
-          if (index + 1 < effectiveSources.length) {
-            setStatus('Fonte bloqueada pelo fornecedor.');
-            setIsStalled(true);
-          } else {
-            setIsStalled(true);
-            setStatus('As fontes deste título estão bloqueadas pelo fornecedor.');
-          }
-          return;
-        }
-      }
+      // Sem preflight: o proxy já rejeita fontes bloqueadas com 502
+      // (o <video> dispara onError e a lógica de repetição/próxima fonte
+      // trata disso), e um preflight antes de video.src atrasava o
+      // arranque até 8 s com o relógio do watchdog já a correr — era
+      // esse atraso que empurrava arranques lentos para o cartão de erro.
       try {
         if (isHls && Hls.isSupported()) {
           const hls = new Hls({ maxBufferLength: 30 });
@@ -549,11 +532,24 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         } else {
           video.src = playUrl;
         }
-        await video.play().catch(() => {
-          // Autoplay bloqueado: o utilizador dá play; o watchdog (já
-          // armado no início de loadSource) continua a vigiar.
-          setStatus('Carregue em reproduzir para começar.');
-        });
+        // Arranque com a política de autoplay do navegador (ver
+        // src/utils/videoAutoplay.ts): play() com som pode ser rejeitado
+        // sem gesto do utilizador — isso NÃO é fonte morta. O arranque
+        // silenciado deixa a imagem andar (o watchdog fica satisfeito) e
+        // o som ativa-se com um toque; se nem silenciado arrancar, o
+        // player espera pelo gesto e o watchdog é desarmado entretanto,
+        // em vez de declarar a fonte parada e mostrar o cartão de erro.
+        const playback = await startVideoPlayback(video);
+        if (playback.started && playback.muted) {
+          setMutedAutoplay(true);
+          setStatus('');
+        } else if (!playback.started && playback.needsGesture) {
+          setNeedsGesture(true);
+          disarmWatchdog();
+          setStatus('Toque para reproduzir.');
+        }
+        // play() rejeitado por outro motivo (rede/decodificação): o
+        // onError do <video> / watchdog tratam como antes.
       } catch {
         // Falha na preparação (ex.: construtor do hls.js): trata-se como
         // falha da fonte, com repetição e cartão como nos outros erros.
@@ -631,7 +627,6 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   // quando o item muda; o player NÃO é desmontado). Sem nenhuma fonte,
   // mostra logo o cartão de erro em vez de ficar preto.
   useEffect(() => {
-    setBlockedSkippedCount(0);
     if (!effectiveSources.length) {
       setIsStalled(true);
       setStatus(
@@ -671,7 +666,8 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   // --- Ações do player -------------------------------------------------------
   const retry = useCallback(() => {
     clearFailureTimers();
-    setBlockedSkippedCount(0);
+    setMutedAutoplay(false);
+    setNeedsGesture(false);
     // Repetição manual: a fonte ganha uma nova tentativa + repetição.
     attemptRef.current = { index: sourceIndex, attempt: 0, retried: false };
     setIsStalled(false);
@@ -691,10 +687,40 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
+    // Arranque silenciado por causa do autoplay: o primeiro toque ativa
+    // o som (em vez de pausar o vídeo que já está a tocar).
+    if (mutedAutoplay) {
+      video.muted = false;
+      setMutedAutoplay(false);
+      if (video.paused) void video.play().catch(() => undefined);
+      showControls();
+      return;
+    }
     if (video.paused) void video.play().catch(() => undefined);
     else video.pause();
     showControls();
-  }, [showControls]);
+  }, [showControls, mutedAutoplay]);
+
+  // Toque no overlay "Toque para reproduzir": é um gesto do utilizador,
+  // por isso o play() com som já é permitido — e o watchdog volta a
+  // armar, porque o vídeo passa a ter de andar.
+  const playFromGesture = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    setNeedsGesture(false);
+    setMutedAutoplay(false);
+    video.muted = false;
+    armWatchdog();
+    try {
+      await video.play();
+    } catch {
+      // Ainda bloqueado (WebView restritiva): arrancar silenciado para
+      // a imagem andar, ou voltar a pedir o gesto.
+      const playback = await startVideoPlayback(video);
+      if (playback.started && playback.muted) setMutedAutoplay(true);
+      else if (!playback.started) setNeedsGesture(true);
+    }
+  }, [armWatchdog]);
 
   const seekBy = useCallback(
     (deltaSeconds: number) => {
@@ -990,6 +1016,33 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
           <div className="text-sm text-white/80 bg-black/50 px-4 py-2 rounded-full">
             {resolvingEmbed ? 'A resolver a fonte…' : status}
+          </div>
+        </div>
+      )}
+
+      {/* Autoplay com som bloqueado: espera por um toque do utilizador.
+          O watchdog está desarmado aqui — isto NÃO é uma fonte morta. */}
+      {needsGesture && !isStalled && (
+        <button
+          type="button"
+          onClick={playFromGesture}
+          className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/60 text-white cursor-pointer"
+          aria-label="Toque para reproduzir"
+        >
+          <Play className="w-16 h-16" />
+          <span className="font-display font-bold text-lg">Toque para reproduzir</span>
+          <span className="text-sm text-white/70 px-6 text-center">
+            O navegador bloqueou a reprodução automática com som.
+          </span>
+        </button>
+      )}
+
+      {/* A tocar silenciado por causa do autoplay: um toque no vídeo
+          (ou no botão de play) ativa o som. Não bloqueia toques. */}
+      {mutedAutoplay && !isStalled && (
+        <div className="absolute bottom-24 inset-x-0 z-20 flex justify-center pointer-events-none">
+          <div className="text-sm text-white/90 bg-black/60 px-4 py-2 rounded-full">
+            Som desligado — toque no vídeo para ativar o som
           </div>
         </div>
       )}

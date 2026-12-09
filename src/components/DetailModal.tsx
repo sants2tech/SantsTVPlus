@@ -27,6 +27,8 @@ export interface DetailModalProps {
   /** Explicação quando a série não tem episódios em lado nenhum. */
   noEpisodesHint?: string | null;
   onLoadEpisodes?: (item: MediaItem) => void;
+  /** Abrir a lista de addons (botão "Adicionar addon Stremio"). */
+  onAddStremioAddon?: () => void;
   onPlay: (item: MediaItem, view: MediaKind, episode?: SantsTVEpisode) => void;
   onOpenItem: (item: MediaItem, view: MediaKind) => void;
   onToggleFavorite: (item: MediaItem, view: MediaKind) => void;
@@ -43,6 +45,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   episodesSourceLabel,
   noEpisodesHint,
   onLoadEpisodes,
+  onAddStremioAddon,
   onPlay,
   onOpenItem,
   onToggleFavorite,
@@ -154,10 +157,21 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </button>
               )}
               {episodes && seasons.length === 0 && (
-                <p className="text-sm text-[#8E9BB8]">
-                  Nenhum episódio encontrado para esta série.
-                  {noEpisodesHint ? ` ${noEpisodesHint}` : ''}
-                </p>
+                <div className="space-y-2">
+                  <p className="text-sm text-[#8E9BB8]">
+                    Nenhum episódio encontrado para esta série.
+                    {noEpisodesHint ? ` ${noEpisodesHint}` : ''}
+                  </p>
+                  {onAddStremioAddon && (
+                    <button
+                      type="button"
+                      onClick={onAddStremioAddon}
+                      className="px-4 py-2.5 rounded-xl bg-[#286BFF] hover:bg-[#3B7BFF] text-white text-sm font-bold cursor-pointer"
+                    >
+                      Adicionar addon Stremio
+                    </button>
+                  )}
+                </div>
               )}
               {episodes && seasons.length > 0 && episodesSourceLabel && (
                 <p className="text-xs text-[#8E9BB8] mb-2">{episodesSourceLabel}</p>

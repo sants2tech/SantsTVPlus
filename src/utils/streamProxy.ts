@@ -98,15 +98,6 @@ export function needsProxyForSource(
   );
 }
 
-export function isProxyUrl(raw: string | null | undefined): boolean {
-  try {
-    const parsed = new URL(String(raw || '').trim(), 'http://proxy.local');
-    return parsed.pathname === PROXY_PATH && parsed.searchParams.has('url');
-  } catch {
-    return false;
-  }
-}
-
 /** Extrai a URL original de uma URL do proxy; devolve null se não for proxy. */
 export function extractProxiedUrl(raw: string | null | undefined): string | null {
   try {
@@ -141,33 +132,6 @@ export function isBlockedPlaceholderUrl(rawUrl: string | null | undefined): bool
     return /(^|\/)bloqueado\.mp4$/i.test(parsed.pathname);
   } catch {
     return /(^|\/)bloqueado\.mp4(\?|$)/i.test(target);
-  }
-}
-
-/**
- * Despista o placeholder sem tocar no vídeo: pede 1 byte ao proxy
- * (Range bytes=0-0). O proxy deteta o `bloqueado.mp4` na URL final e
- * responde 502 com erro de bloqueio — nesse caso devolve true. Qualquer
- * outro resultado (206, outro 502, timeout, erro de rede) devolve false:
- * fail-open, o vídeo toca normalmente e o erro normal decide.
- */
-export async function probeProxyBlocked(playUrl: string, timeoutMs = 8000): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const controller = new AbortController();
-  timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(playUrl, {
-      headers: { Range: 'bytes=0-0' },
-      signal: controller.signal,
-    });
-    if (res.status !== 502) return false;
-    const data: unknown = await res.json().catch(() => null);
-    const msg = String((data as { error?: unknown } | null)?.error || '');
-    return /bloquead/i.test(msg);
-  } catch {
-    return false;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
   }
 }
 

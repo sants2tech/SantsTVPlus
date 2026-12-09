@@ -5,10 +5,8 @@ import {
   extractProxiedUrl,
   isBlockedPlaceholderUrl,
   isHttpUrl,
-  isProxyUrl,
   needsProxy,
   needsProxyForSource,
-  probeProxyBlocked,
   proxySourceUrl,
   proxyStreamUrl,
   rewriteM3U8Playlist,
@@ -25,11 +23,9 @@ test('needsProxy / isHttpUrl distinguem http de https', () => {
   assert.equal(isHttpUrl('https://a.test/x'), false);
 });
 
-test('buildProxyUrl / isProxyUrl / extractProxiedUrl fazem round-trip', () => {
+test('buildProxyUrl / extractProxiedUrl fazem round-trip', () => {
   const proxied = buildProxyUrl('http://exemplo.test/live.m3u8');
   assert.equal(proxied, '/api/proxy?url=http%3A%2F%2Fexemplo.test%2Flive.m3u8');
-  assert.equal(isProxyUrl(proxied), true);
-  assert.equal(isProxyUrl('https://exemplo.test/live.m3u8'), false);
   assert.equal(extractProxiedUrl(proxied), 'http://exemplo.test/live.m3u8');
   assert.equal(extractProxiedUrl('https://exemplo.test/x'), null);
 });
@@ -207,29 +203,7 @@ test('isBlockedPlaceholderUrl: qualquer caminho no host do fornecedor é bloquei
   );
 });
 
-test('probeProxyBlocked: 502 de bloqueio => true; resto => false (fail-open)', async () => {
-  const originalFetch = globalThis.fetch;
-  const stub = (status: number, body: unknown) => {
-    (globalThis as any).fetch = async () => ({
-      status,
-      json: async () => body,
-    });
-  };
-  try {
-    stub(502, { error: 'Fonte bloqueada pelo fornecedor.' });
-    assert.equal(await probeProxyBlocked('/api/proxy?url=http%3A%2F%2Fa.test%2F1.mp4'), true);
-
-    stub(502, { error: 'Fonte respondeu HTTP 403.' });
-    assert.equal(await probeProxyBlocked('/api/proxy?url=http%3A%2F%2Fa.test%2F1.mp4'), false);
-
-    stub(206, null);
-    assert.equal(await probeProxyBlocked('/api/proxy?url=http%3A%2F%2Fa.test%2F1.mp4'), false);
-
-    (globalThis as any).fetch = async () => {
-      throw new Error('rede em baixo');
-    };
-    assert.equal(await probeProxyBlocked('/api/proxy?url=http%3A%2F%2Fa.test%2F1.mp4'), false);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
+// Regressão 1.3.0: o preflight foi removido (o proxy já rejeita fontes
+// bloqueadas com 502 e o <video> dispara onError) — mas o filtro de
+// placeholder nunca pode tocar numa fonte boa: nem nixplay nem z.newlive,
+// diretos ou via proxy, são bloqueio.
