@@ -1,7 +1,9 @@
 // ---------------------------------------------------------------------------
 // SantsTV+ — cache e enriquecimento de posters (filmes/séries)
 // Os shards VOD não trazem poster nenhum; o poster vem de /api/poster
-// (TMDB com chave, senão iTunes p/ filmes e TVMaze p/ séries).
+// (TMDB com chave, senão iTunes p/ filmes e TVMaze p/ séries). Quando o
+// TMDB casa, a mesma resposta traz os metadados (nota, géneros em pt-BR,
+// data de lançamento, sinopse, id TMDB) — sem pedido extra.
 //
 // Regras:
 //  - Só se procura o poster dos itens que estão mesmo no ecrã (a página
@@ -12,20 +14,38 @@
 //  - Resultados positivos ficam em memória E em localStorage (máx. 500);
 //    resultados negativos ("sem poster") só ficam em memória nesta sessão,
 //    para um poster que apareça depois não ficar bloqueado para sempre.
-//  - Quando um poster resolve, os componentes subscritos voltam a renderizar
-//    e o MediaImage passa a mostrar a imagem real. Sem poster, mantém-se
-//    o cartão de título — nunca se mostra um poster errado.
+//  - A classificação indicativa (BR) é pedida à parte (/api/certification),
+//    só para itens com id TMDB e só quando estão no ecrã (máx. 2 em
+//    simultâneo) — é 1 pedido TMDB por título, por isso não se faz em
+//    lista inteira. Sem classificação no TMDB, não se mostra nada.
+//  - Quando um poster/metadado resolve, os componentes subscritos voltam
+//    a renderizar e o MediaImage passa a mostrar a imagem real. Sem
+//    poster, mantém-se o cartão de título — nunca se mostra um poster
+//    ou uma nota errados.
 // ---------------------------------------------------------------------------
 
 import { useEffect, useMemo, useState } from 'react';
 import type { MediaItem, MediaKind } from '../types/media';
 import { itemImg, itemName } from './catalog';
+import { fetchCertification, getCachedCertification } from './tmdbCatalog';
 
 export type PosterKind = 'movie' | 'tv';
 
+/** Metadados de um título vindos de /api/poster (TMDB quando há chave). */
+export interface TmdbMeta {
+  poster: string | null;
+  tmdbId?: number;
+  voteAverage?: number;
+  releaseDate?: string;
+  genres?: string[];
+  overview?: string;
+}
+
 const LS_KEY = 'santstv.posters.v1';
+const LS_CERT_KEY = 'santstv.certs.v1';
 const MAX_LS_ENTRIES = 500;
 const MAX_CONCURRENT = 4;
+const MAX_CERT_CONCURRENT = 2;
 
 /** Normaliza um título para chave de cache (sem acentos, minúsculas). */
 export function normalizePosterKeyTitle(raw: string): string {
@@ -56,11 +76,17 @@ export function posterKindFor(item: MediaItem, fallback: MediaKind): PosterKind 
   return view === 'series' ? 'tv' : 'movie';
 }
 
-const memoryCache = new Map<string, string>(); // chave -> URL do poster (positivos)
+const memoryCache = new Map<string, TmdbMeta>(); // chave -> metadados (positivos)
 const negativeCache = new Set<string>(); // chave -> sem poster (só nesta sessão)
-const inflight = new Map<string, Promise<string | null>>();
+const inflight = new Map<string, Promise<TmdbMeta | null>>();
 const requested = new Set<string>();
 let lsLoaded = false;
+
+// Classificação: memória + localStorage (só positivas), negativos na sessão.
+const certMemory = new Map<string, string>();
+const certNegative = new Set<string>();
+const certRequested = new Set<string>();
+let certLsLoaded = false;
 
 function loadLocalStorage(): void {
   if (lsLoaded) return;
@@ -69,10 +95,25 @@ function loadLocalStorage(): void {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const raw = window.localStorage.getItem(LS_KEY);
     if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, string>;
-    for (const [key, url] of Object.entries(parsed || {})) {
-      if (typeof url === 'string' && /^https:\/\//i.test(url)) {
-        memoryCache.set(key, url);
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(parsed || {})) {
+      // Formato novo: objeto TmdbMeta. Formato antigo (1.0.5): só a URL.
+      if (typeof value === 'string' && /^https:\/\//i.test(value)) {
+        memoryCache.set(key, { poster: value });
+      } else if (value && typeof value === 'object') {
+        const meta = value as Partial<TmdbMeta>;
+        if (typeof meta.poster === 'string' && /^https:\/\//i.test(meta.poster)) {
+          memoryCache.set(key, {
+            poster: meta.poster,
+            tmdbId: typeof meta.tmdbId === 'number' ? meta.tmdbId : undefined,
+            voteAverage: typeof meta.voteAverage === 'number' ? meta.voteAverage : undefined,
+            releaseDate: typeof meta.releaseDate === 'string' ? meta.releaseDate : undefined,
+            genres: Array.isArray(meta.genres)
+              ? meta.genres.filter((g): g is string => typeof g === 'string')
+              : undefined,
+            overview: typeof meta.overview === 'string' ? meta.overview : undefined,
+          });
+        }
       }
     }
   } catch {
@@ -90,6 +131,32 @@ function saveLocalStorage(): void {
   }
 }
 
+function loadCertLocalStorage(): void {
+  if (certLsLoaded) return;
+  certLsLoaded = true;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const raw = window.localStorage.getItem(LS_CERT_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(parsed || {})) {
+      if (typeof value === 'string' && value.trim()) certMemory.set(key, value.trim());
+    }
+  } catch {
+    // localStorage indisponível ou corrompido: seguir só com memória.
+  }
+}
+
+function saveCertLocalStorage(): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const entries = [...certMemory.entries()].slice(-MAX_LS_ENTRIES);
+    window.localStorage.setItem(LS_CERT_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Quota cheia ou localStorage bloqueado: seguir só com memória.
+  }
+}
+
 /** Poster já em cache (memória/localStorage) ou null. */
 export function getCachedPoster(
   title: string,
@@ -97,7 +164,82 @@ export function getCachedPoster(
   kind: PosterKind
 ): string | null {
   loadLocalStorage();
+  return memoryCache.get(posterCacheKey(title, year, kind))?.poster || null;
+}
+
+/** Metadados em cache (memória/localStorage) ou null. */
+export function getCachedMeta(
+  title: string,
+  year: string | number | undefined,
+  kind: PosterKind
+): TmdbMeta | null {
+  loadLocalStorage();
   return memoryCache.get(posterCacheKey(title, year, kind)) || null;
+}
+
+let activeCertFetches = 0;
+const certWaiting: Array<() => void> = [];
+
+function acquireCertSlot(): Promise<void> {
+  if (activeCertFetches < MAX_CERT_CONCURRENT) {
+    activeCertFetches++;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    certWaiting.push(() => {
+      activeCertFetches++;
+      resolve();
+    });
+  });
+}
+
+function releaseCertSlot(): void {
+  activeCertFetches = Math.max(0, activeCertFetches - 1);
+  const next = certWaiting.shift();
+  if (next) next();
+}
+
+/**
+ * Classificação em cache (memória/localStorage) ou null. Devolve undefined
+ * quando ainda não se sabe (nem em cache, nem pedida).
+ */
+export function getCachedCertificationFor(
+  title: string,
+  year: string | number | undefined,
+  kind: PosterKind
+): string | null | undefined {
+  loadCertLocalStorage();
+  const key = posterCacheKey(title, year, kind);
+  if (certMemory.has(key)) return certMemory.get(key) ?? null;
+  if (certNegative.has(key)) return null;
+  return undefined;
+}
+
+async function fetchCertificationForItem(item: MediaItem, kind: PosterKind): Promise<void> {
+  const tmdbId = item._tmdbId;
+  if (!tmdbId) return;
+  const key = posterCacheKey(itemName(item), itemYear(item), kind);
+  if (certMemory.has(key) || certNegative.has(key) || certRequested.has(key)) return;
+  certRequested.add(key);
+  await acquireCertSlot();
+  try {
+    const cert = await fetchCertification(kind, tmdbId);
+    if (cert) {
+      certMemory.set(key, cert);
+      if (certMemory.size > MAX_LS_ENTRIES) {
+        const first = certMemory.keys().next();
+        if (!first.done) certMemory.delete(first.value);
+      }
+      saveCertLocalStorage();
+      notify();
+    } else {
+      certNegative.add(key);
+    }
+  } catch {
+    certNegative.add(key);
+  } finally {
+    releaseCertSlot();
+  }
 }
 
 const listeners = new Set<() => void>();
@@ -136,14 +278,15 @@ function releaseSlot(): void {
 }
 
 /**
- * Procura o poster de um título (via /api/poster). Deduplica pedidos em
- * curso e devolve null quando não há poster — sem lançar exceções.
+ * Procura o poster e os metadados TMDB de um título (via /api/poster).
+ * Deduplica pedidos em curso e devolve null quando não há poster — sem
+ * lançar exceções.
  */
-export async function fetchPoster(
+export async function fetchPosterMeta(
   title: string,
   year: string | number | undefined,
   kind: PosterKind
-): Promise<string | null> {
+): Promise<TmdbMeta | null> {
   const key = posterCacheKey(title, year, kind);
   const cached = memoryCache.get(key);
   if (cached) return cached;
@@ -151,7 +294,7 @@ export async function fetchPoster(
   const existing = inflight.get(key);
   if (existing) return existing;
 
-  const promise = (async (): Promise<string | null> => {
+  const promise = (async (): Promise<TmdbMeta | null> => {
     await acquireSlot();
     try {
       const params = new URLSearchParams({
@@ -163,22 +306,39 @@ export async function fetchPoster(
         signal: AbortSignal.timeout(10000),
       });
       if (!res.ok) return null;
-      const data = (await res.json()) as { poster?: unknown };
+      const data = (await res.json()) as {
+        poster?: unknown;
+        tmdbId?: unknown;
+        voteAverage?: unknown;
+        releaseDate?: unknown;
+        genres?: unknown;
+        overview?: unknown;
+      };
       const poster =
         typeof data?.poster === 'string' && /^https:\/\//i.test(data.poster)
           ? data.poster
           : null;
-      if (poster) {
-        memoryCache.set(key, poster);
-        if (memoryCache.size > MAX_LS_ENTRIES) {
-          const first = memoryCache.keys().next();
-          if (!first.done) memoryCache.delete(first.value);
-        }
-        saveLocalStorage();
-      } else {
+      if (!poster) {
         negativeCache.add(key);
+        return null;
       }
-      return poster;
+      const meta: TmdbMeta = {
+        poster,
+        tmdbId: typeof data?.tmdbId === 'number' ? data.tmdbId : undefined,
+        voteAverage: typeof data?.voteAverage === 'number' ? data.voteAverage : undefined,
+        releaseDate: typeof data?.releaseDate === 'string' ? data.releaseDate : undefined,
+        genres: Array.isArray(data?.genres)
+          ? (data.genres as unknown[]).filter((g): g is string => typeof g === 'string')
+          : undefined,
+        overview: typeof data?.overview === 'string' ? data.overview : undefined,
+      };
+      memoryCache.set(key, meta);
+      if (memoryCache.size > MAX_LS_ENTRIES) {
+        const first = memoryCache.keys().next();
+        if (!first.done) memoryCache.delete(first.value);
+      }
+      saveLocalStorage();
+      return meta;
     } catch {
       negativeCache.add(key);
       return null;
@@ -192,11 +352,54 @@ export async function fetchPoster(
   return promise;
 }
 
+/** Compatibilidade: só a URL do poster (ou null). */
+export async function fetchPoster(
+  title: string,
+  year: string | number | undefined,
+  kind: PosterKind
+): Promise<string | null> {
+  const meta = await fetchPosterMeta(title, year, kind);
+  return meta?.poster || null;
+}
+
+function attachMeta(item: MediaItem, kind: MediaKind): MediaItem {
+  const pkind = posterKindFor(item, kind);
+  const meta = getCachedMeta(itemName(item), itemYear(item), pkind);
+  const cert = getCachedCertificationFor(itemName(item), itemYear(item), pkind);
+  let next = item;
+  if (meta) {
+    next = {
+      ...next,
+      cover: itemImg(next) || meta.poster || '',
+      stream_icon: next.stream_icon || meta.poster || '',
+      rating:
+        next.rating ??
+        (meta.voteAverage && meta.voteAverage > 0
+          ? Math.round(meta.voteAverage * 10) / 10
+          : undefined),
+      genres: next.genres?.length ? next.genres : meta.genres?.length ? meta.genres : undefined,
+      overview: next.overview || next.plot || next.description || meta.overview || '',
+      releaseDate: next.releaseDate || next.releasedate || meta.releaseDate || '',
+      _tmdbId: next._tmdbId ?? meta.tmdbId,
+    };
+  }
+  // Classificação: a do TMDB via /api/certification (getCachedCertification
+  // do tmdbCatalog usa a chave kind|tmdbId) ou a guardada por título.
+  if (!next._certification) {
+    const byId =
+      next._tmdbId !== undefined ? getCachedCertification(pkind, next._tmdbId) : undefined;
+    if (typeof byId === 'string' && byId) next = { ...next, _certification: byId };
+    else if (typeof cert === 'string' && cert) next = { ...next, _certification: cert };
+  }
+  return next;
+}
+
 /**
- * Hook: devolve os itens com `cover` preenchido pelo poster em cache
- * (quando o item ainda não tem imagem) e dispara a procura dos posters
- * em falta — só para os itens recebidos (a página atual), no máximo 4
- * pedidos em simultâneo. Os itens que já têm imagem passam intactos.
+ * Hook: devolve os itens enriquecidos (poster + nota + géneros + sinopse
+ * + classificação quando conhecida) e dispara a procura dos metadados em
+ * falta — só para os itens recebidos (a página atual), no máximo 4
+ * pedidos de poster e 2 de classificação em simultâneo. Os itens que já
+ * têm imagem passam intactos (só lhes falta a nota/classificação).
  */
 export function useEnrichedItems<T extends MediaItem>(items: T[], kind: MediaKind): T[] {
   const [version, setVersion] = useState(0);
@@ -205,28 +408,29 @@ export function useEnrichedItems<T extends MediaItem>(items: T[], kind: MediaKin
 
   useEffect(() => {
     for (const item of items) {
-      if (itemImg(item)) continue;
       const title = itemName(item);
       if (!title || title === 'Sem título') continue;
       const pkind = posterKindFor(item, kind);
       const key = posterCacheKey(title, itemYear(item), pkind);
-      if (memoryCache.has(key) || negativeCache.has(key) || requested.has(key)) continue;
-      requested.add(key);
-      void fetchPoster(title, itemYear(item), pkind).catch(() => undefined);
+      if (!itemImg(item)) {
+        if (!memoryCache.has(key) && !negativeCache.has(key) && !requested.has(key)) {
+          requested.add(key);
+          void fetchPosterMeta(title, itemYear(item), pkind).catch(() => undefined);
+        }
+      }
+      // Classificação (lazy, só com id TMDB conhecido).
+      const meta = memoryCache.get(key);
+      const tmdbId = item._tmdbId ?? meta?.tmdbId;
+      if (tmdbId && !item._certification) {
+        void fetchCertificationForItem({ ...item, _tmdbId: tmdbId }, pkind).catch(
+          () => undefined
+        );
+      }
     }
   }, [items, kind]);
 
   return useMemo(
-    () =>
-      items.map((item) => {
-        if (itemImg(item)) return item;
-        const poster = getCachedPoster(
-          itemName(item),
-          itemYear(item),
-          posterKindFor(item, kind)
-        );
-        return poster ? { ...item, cover: poster } : item;
-      }),
+    () => items.map((item) => attachMeta(item, kind) as T),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [items, kind, version]
   );

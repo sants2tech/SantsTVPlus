@@ -1,6 +1,7 @@
 // SantsTV+ — /api/poster (função serverless Vercel)
 // Devolve o poster de um filme/série: GET /api/poster?title=...&year=...&kind=movie|tv
-// -> { poster: <url https da imagem> | null, source: 'tmdb'|'itunes'|'tvmaze'|null }
+// -> { poster: <url https da imagem> | null, source: 'tmdb'|'itunes'|'tvmaze'|null,
+//      tmdbId?, voteAverage?, releaseDate?, genres?, overview? }
 //
 // Os shards VOD do catálogo só trazem título + tokens de stream — nenhum
 // poster. Esta função procura o poster em serviços externos, sem nunca
@@ -8,8 +9,10 @@
 //
 // Ordem de procura:
 //   (a) TMDB (search/movie ou search/tv, language=pt-BR) — só quando a
-//       variável de ambiente TMDB_API_KEY está definida (não está hoje);
-//       sem chave, este passo é saltado sem erro.
+//       variável de ambiente TMDB_API_KEY está definida; sem chave, este
+//       passo é saltado sem erro. Quando o TMDB casa, a resposta inclui
+//       também os metadados que já vêm na pesquisa (nota, data de
+//       lançamento, géneros em pt-BR, sinopse, id TMDB) — sem pedido extra.
 //   (b) Filmes: iTunes Search API (sem chave, country=BR, lang=pt_br).
 //   (c) Séries: TVMaze (sem chave).
 // Sem casamento, devolve poster: null — o cliente mantém o cartão de título.
@@ -26,6 +29,12 @@ export interface PosterCandidate {
   title: string;
   year?: string;
   poster: string;
+  /** Metadados TMDB (só quando a fonte é o TMDB). */
+  tmdbId?: number;
+  voteAverage?: number;
+  releaseDate?: string;
+  genreIds?: number[];
+  overview?: string;
 }
 
 /** Artigos/preposições ignorados na comparação de títulos. */
@@ -131,11 +140,15 @@ async function fetchTmdbPoster(
   if (!res.ok) return null;
   const data = (await res.json()) as {
     results?: Array<{
+      id?: number;
       title?: string;
       name?: string;
       release_date?: string;
       first_air_date?: string;
       poster_path?: string | null;
+      genre_ids?: number[];
+      vote_average?: number;
+      overview?: string;
     }>;
   };
   const candidates: PosterCandidate[] = (data.results || [])
@@ -144,9 +157,47 @@ async function fetchTmdbPoster(
       title: r.title || r.name || '',
       year: posterYearOf(r.release_date || r.first_air_date),
       poster: r.poster_path ? `https://image.tmdb.org/t/p/w500${r.poster_path}` : '',
+      tmdbId: typeof r.id === 'number' ? r.id : undefined,
+      voteAverage: typeof r.vote_average === 'number' ? r.vote_average : undefined,
+      releaseDate: String(r.release_date || r.first_air_date || ''),
+      genreIds: Array.isArray(r.genre_ids)
+        ? r.genre_ids.filter((g): g is number => typeof g === 'number')
+        : undefined,
+      overview: String(r.overview || ''),
     }))
     .filter((c) => c.title && c.poster);
   return pickPosterCandidate(candidates, title, year);
+}
+
+/** Nomes dos géneros TMDB em pt-BR (em cache 24 h) — para a pesquisa de posters. */
+const POSTER_GENRE_TTL_MS = 24 * 60 * 60 * 1000;
+const posterGenreCache = new Map<
+  PosterKind,
+  { at: number; names: Map<number, string> }
+>();
+
+async function tmdbGenreNames(kind: PosterKind, apiKey: string): Promise<Map<number, string>> {
+  const hit = posterGenreCache.get(kind);
+  if (hit && Date.now() - hit.at < POSTER_GENRE_TTL_MS) return hit.names;
+  const type = kind === 'tv' ? 'tv' : 'movie';
+  const params = new URLSearchParams({ api_key: apiKey, language: 'pt-BR' });
+  try {
+    const res = await fetchWithTimeout(
+      `https://api.themoviedb.org/3/genre/${type}/list?${params.toString()}`
+    );
+    if (!res.ok) return new Map();
+    const data = (await res.json()) as {
+      genres?: Array<{ id?: number; name?: string }>;
+    };
+    const names = new Map<number, string>();
+    for (const g of data.genres || []) {
+      if (typeof g.id === 'number' && typeof g.name === 'string') names.set(g.id, g.name);
+    }
+    posterGenreCache.set(kind, { at: Date.now(), names });
+    return names;
+  } catch {
+    return new Map();
+  }
 }
 
 async function fetchItunesPoster(title: string, year: string): Promise<PosterCandidate | null> {
@@ -200,6 +251,12 @@ async function fetchTvmazePoster(title: string, year: string): Promise<PosterCan
 interface PosterCacheEntry {
   poster: string | null;
   source: string | null;
+  /** Metadados TMDB (só quando source === 'tmdb'). */
+  tmdbId?: number;
+  voteAverage?: number;
+  releaseDate?: string;
+  genres?: string[];
+  overview?: string;
   at: number;
 }
 
@@ -227,7 +284,15 @@ export default async function handler(req: any, res: any): Promise<void> {
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.status(200).json({ poster: hit.poster, source: hit.source });
+    res.status(200).json({
+      poster: hit.poster,
+      source: hit.source,
+      tmdbId: hit.tmdbId,
+      voteAverage: hit.voteAverage,
+      releaseDate: hit.releaseDate,
+      genres: hit.genres,
+      overview: hit.overview,
+    });
     return;
   }
 
@@ -260,11 +325,36 @@ export default async function handler(req: any, res: any): Promise<void> {
   }
 
   const poster = found ? found.poster : null;
+  // Géneros em português (só do TMDB, que já traz os ids).
+  let genres: string[] | undefined;
+  if (found && source === 'tmdb' && (found.genreIds || []).length) {
+    const names = await tmdbGenreNames(kind, tmdbKey);
+    genres = (found.genreIds || [])
+      .map((id) => names.get(id))
+      .filter((n): n is string => !!n);
+  }
   if (cache.size >= MAX_CACHE_ENTRIES) {
     const first = cache.keys().next();
     if (!first.done) cache.delete(first.value);
   }
-  cache.set(cacheKey, { poster, source, at: Date.now() });
+  cache.set(cacheKey, {
+    poster,
+    source,
+    tmdbId: found?.tmdbId,
+    voteAverage: found?.voteAverage,
+    releaseDate: found?.releaseDate,
+    genres,
+    overview: found?.overview,
+    at: Date.now(),
+  });
   res.setHeader('Cache-Control', 'public, max-age=86400');
-  res.status(200).json({ poster, source });
+  res.status(200).json({
+    poster,
+    source,
+    tmdbId: found?.tmdbId,
+    voteAverage: found?.voteAverage,
+    releaseDate: found?.releaseDate,
+    genres,
+    overview: found?.overview,
+  });
 }

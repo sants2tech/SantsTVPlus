@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Lock, Play, Star, X } from 'lucide-react';
 import type { EPGResult, MediaItem, MediaKind } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import { useEnrichedItems } from '../utils/posterCache';
+import { certificationBadgeClass, certificationLabel } from '../utils/tmdbCatalog';
 import { elapsedProgramPercent, formatEPGTime, getCurrentAndNextEPG, programTitleText } from '../utils/epg';
 import { MediaImage } from './MediaImage';
 
@@ -234,6 +235,13 @@ export const ContentRail: React.FC<ContentRailProps> = ({
                       {name}
                     </div>
                     <div className="text-[11px] text-[#8E9BB8] truncate mt-0.5 tabular-nums">
+                      {item._certification && (
+                        <span
+                          className={`inline-block px-1 py-px rounded text-[10px] font-bold mr-1 align-middle ${certificationBadgeClass(item._certification)}`}
+                        >
+                          {certificationLabel(item._certification)}
+                        </span>
+                      )}
                       {item.rating ? `★ ${item.rating}` : actualView === 'series' ? 'Série' : 'Filme'}
                       {item.year ? ` · ${String(item.year).slice(0, 4)}` : ''}
                     </div>

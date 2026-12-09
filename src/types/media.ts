@@ -73,6 +73,10 @@ export interface MediaItem {
   releaseDate?: string;
   genre?: string;
   genres?: string[];
+  /** Metadados TMDB anexados pelo enriquecimento (nunca inventados). */
+  _tmdbId?: number;
+  /** Classificação indicativa BR (L/10/12/14/16/18) — só quando o TMDB a tem. */
+  _certification?: string;
   plot?: string;
   description?: string;
   overview?: string;

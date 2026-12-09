@@ -72,7 +72,27 @@ chave no código):
 Só se procura o poster dos itens que estão no ecrã (página atual, carrossel,
 detalhe), no máximo 4 pedidos em simultâneo; os resultados ficam em cache
 (memória + localStorage, 500). Quando nada casa (título e ano têm de casar),
-o cartão de título mantém-se — nunca se mostra um poster errado.
+o cartão de título mantém-se — nunca se mostra um poster errado. Quando o
+TMDB casa, a mesma resposta traz nota (★), géneros em pt-BR, data de
+lançamento e sinopse; a classificação indicativa (BR, senão US) vem de
+`/api/certification?kind=movie|tv&tmdbId=...`, pedida só para o título
+aberto no detalhe (lazy) e para os cartões visíveis com id TMDB conhecido.
+
+## Categorias TMDB, nota e Lançamentos
+
+As abas Filmes e Séries mostram as categorias do TMDB em português
+(`/api/genres?kind=movie|tv`), com **Lançamentos** em primeiro lugar:
+`/api/discover?kind=movie|tv&window=8m` devolve os lançamentos dos últimos
+8 meses, do mais recente ao mais antigo, e o cliente só mostra os títulos
+que existem no catálogo local (são os únicos com stream) — o casamento é
+por título normalizado + ano (Dice ≥ 0,6). Escolher um género carrega
+`/api/discover?genre=<id>` da mesma forma. Depois dos géneros TMDB ficam
+as etiquetas locais do `categorias.txt` (Kids, Anime, Dorama, Novela…); as
+categorias "Letra X" saíram da faixa, mas o catálogo completo continua em
+"Todos" e na pesquisa. Sem `TMDB_API_KEY`, as categorias TMDB ficam vazias
+e as etiquetas locais continuam a funcionar. A nota TMDB (★) aparece nos
+cartões e no detalhe; a classificação indicativa só aparece quando o TMDB
+a tem — nunca se inventa nota nem classificação.
 
 ## Logos de canais
 

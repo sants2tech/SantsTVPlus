@@ -83,12 +83,21 @@ import {
 import { parseM3UPlaylist } from './utils/addonManager';
 import {
   dailyHighlights,
+  isExplicitItemBlocked,
   itemBlockKey,
   itemId,
   itemName,
   relatedMediaItems,
   visibleItems,
 } from './utils/catalog';
+import {
+  LANCAMENTOS_CATEGORY_ID,
+  isLancamentosCategoryId,
+  tmdbGenreCategoryId,
+  tmdbGenreIdFromCategoryId,
+  useTmdbBrowse,
+  useTmdbGenres,
+} from './utils/tmdbCatalog';
 import { normalizeChannelName } from './utils/epg';
 import { isBackKey, isEditableElement } from './utils/spatialNav';
 import { resolveInitialBridgeQuery } from './utils/authBridge';
@@ -324,6 +333,91 @@ export default function App(): React.ReactElement {
     () => visibleItems(catalogs.series.items, 'series', catalogs, categoryPrefs, blockedItems),
     [catalogs, categoryPrefs, blockedItems]
   );
+
+  // --- Categorias TMDB (Filmes/Séries) --------------------------------------
+  // Ordem da faixa: Lançamentos (primeira), géneros TMDB em pt-BR, e depois
+  // as etiquetas locais do categorias.txt (Kids, Anime, Dorama, Novela…)
+  // que não duplicam um género TMDB. As categorias "Letra X" saem da
+  // faixa — o catálogo completo continua em "Todos" e na pesquisa.
+  const tmdbKind = view === 'series' ? 'tv' : 'movie';
+  const { genres: tmdbGenres } = useTmdbGenres(tmdbKind);
+  const isTmdbSelection =
+    isLancamentosCategoryId(selectedCategoryId) ||
+    tmdbGenreIdFromCategoryId(selectedCategoryId) > 0;
+  const isVodBlocked = useCallback(
+    (item: MediaItem) => isExplicitItemBlocked(item, view, blockedItems),
+    [view, blockedItems]
+  );
+  const tmdbBrowse = useTmdbBrowse(
+    tmdbKind,
+    selectedCategoryId,
+    view === 'series' ? visibleSeries : visibleMovies,
+    isVodBlocked
+  );
+
+  const vodCategories = useMemo(() => {
+    const section =
+      view === 'filmes' ? catalogs.filmes : view === 'series' ? catalogs.series : null;
+    if (!section) return [];
+    const norm = (s: string): string =>
+      String(s || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+    const tmdbNames = new Set(tmdbGenres.map((g) => norm(g.name)));
+    const localKept = (section.categories || []).filter((cat) => {
+      const name = String(cat.category_name || '').trim();
+      if (/^letra\s/i.test(name)) return false;
+      return !tmdbNames.has(norm(name));
+    });
+    return [
+      { category_id: LANCAMENTOS_CATEGORY_ID, category_name: 'Lançamentos', parent_id: 0 },
+      ...tmdbGenres.map((g) => ({
+        category_id: tmdbGenreCategoryId(g.id),
+        category_name: g.name,
+        parent_id: 0,
+      })),
+      ...localKept,
+    ];
+  }, [catalogs, view, tmdbGenres]);
+
+  // Itens da grelha Filmes/Séries conforme a categoria escolhida:
+  //  - TMDB (Lançamentos/género): só títulos locais que casaram com o TMDB;
+  //  - etiqueta local: filtro por category_id/category_ids;
+  //  - Todos (null): o catálogo completo visível.
+  const vodItems = useMemo(() => {
+    if (view !== 'filmes' && view !== 'series') return [];
+    if (tmdbBrowse) return tmdbBrowse.items;
+    const base = view === 'filmes' ? visibleMovies : visibleSeries;
+    if (!selectedCategoryId) return base;
+    return base.filter(
+      (item) =>
+        (item.category_ids || []).includes(selectedCategoryId) ||
+        String(item.category_id) === String(selectedCategoryId)
+    );
+  }, [view, tmdbBrowse, visibleMovies, visibleSeries, selectedCategoryId]);
+
+  const vodSubtitle = useMemo(() => {
+    if (view === 'series') {
+      if (isLancamentosCategoryId(selectedCategoryId))
+        return 'Lançamentos · últimos 8 meses, do mais recente ao mais antigo';
+      const genreId = tmdbGenreIdFromCategoryId(selectedCategoryId);
+      if (genreId > 0) {
+        const genre = tmdbGenres.find((g) => g.id === genreId);
+        return genre ? `Séries de ${genre.name} · do catálogo SantsTV` : 'Séries do catálogo SantsTV e addons';
+      }
+      return 'Séries do catálogo SantsTV e addons';
+    }
+    if (isLancamentosCategoryId(selectedCategoryId))
+      return 'Lançamentos · últimos 8 meses, do mais recente ao mais antigo';
+    const genreId = tmdbGenreIdFromCategoryId(selectedCategoryId);
+    if (genreId > 0) {
+      const genre = tmdbGenres.find((g) => g.id === genreId);
+      return genre ? `Filmes de ${genre.name} · do catálogo SantsTV` : 'Catálogo SantsTV e addons';
+    }
+    return 'Catálogo SantsTV e addons';
+  }, [view, selectedCategoryId, tmdbGenres]);
 
   const highlights = useMemo(
     () => dailyHighlights(visibleMovies, visibleSeries),
@@ -711,16 +805,28 @@ export default function App(): React.ReactElement {
           <div className="px-4 sm:px-6 lg:px-8 py-5">
             <MediaGrid
               title={view === 'filmes' ? 'Filmes' : 'Séries'}
-              subtitle={view === 'filmes' ? 'Catálogo SantsTV e addons' : 'Séries do catálogo SantsTV e addons'}
-              items={view === 'filmes' ? visibleMovies : visibleSeries}
-              categories={catalogs[view].categories}
+              subtitle={vodSubtitle}
+              items={vodItems}
+              categories={vodCategories}
               selectedCategoryId={selectedCategoryId}
               defaultView={view}
               showCategories
-              loaded={catalogs[view].loaded}
-              error={catalogs[view].error}
-              emptyMessage={loadingCatalogs ? 'A carregar…' : 'Nada por aqui ainda.'}
+              loaded={
+                catalogs[view].loaded &&
+                !(tmdbBrowse && tmdbBrowse.loading && tmdbBrowse.items.length === 0)
+              }
+              error={isTmdbSelection ? tmdbBrowse?.error || null : catalogs[view].error}
+              emptyMessage={
+                loadingCatalogs
+                  ? 'A carregar…'
+                  : isTmdbSelection
+                    ? 'Nenhum lançamento deste tipo no catálogo ainda. Tente outra categoria.'
+                    : 'Nada por aqui ainda.'
+              }
               favoriteIds={favoriteIds}
+              hasMoreRemote={tmdbBrowse?.hasMore}
+              loadingRemote={tmdbBrowse?.loading}
+              onLoadMoreRemote={tmdbBrowse?.loadMore}
               onSelectCategory={(catId) => setSelectedCategoryId(catId)}
               onOpenItem={(item, v) => openDetail(item, v)}
               onToggleFavorite={toggleFavorite}

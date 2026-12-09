@@ -3,6 +3,7 @@ import { Lock, Play, Star } from 'lucide-react';
 import type { Category, MediaItem, MediaKind } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import { useEnrichedItems } from '../utils/posterCache';
+import { certificationBadgeClass, certificationLabel } from '../utils/tmdbCatalog';
 import { simplifyCategoryLabel } from '../utils/iptvFallback';
 import { MediaImage } from './MediaImage';
 
@@ -18,6 +19,10 @@ interface MediaGridProps {
   error: string | null;
   emptyMessage: string;
   favoriteIds: string[];
+  /** Categorias TMDB (Lançamentos/género): há mais páginas no servidor. */
+  hasMoreRemote?: boolean;
+  loadingRemote?: boolean;
+  onLoadMoreRemote?: () => void;
   onSelectCategory: (catId: string | null) => void;
   onOpenItem: (item: MediaItem, view: MediaKind) => void;
   onToggleFavorite: (item: MediaItem, view: MediaKind) => void;
@@ -37,6 +42,9 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
   error,
   emptyMessage,
   favoriteIds,
+  hasMoreRemote,
+  loadingRemote,
+  onLoadMoreRemote,
   onSelectCategory,
   onOpenItem,
   onToggleFavorite,
@@ -57,7 +65,20 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
 
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el || visibleCount >= items.length) return;
+    if (!el) return;
+    // Fim da lista local: se for uma categoria TMDB com mais páginas no
+    // servidor, o sentinela pede a próxima página do TMDB em vez de parar.
+    if (visibleCount >= items.length) {
+      if (!hasMoreRemote || loadingRemote || !onLoadMoreRemote) return;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) onLoadMoreRemote();
+        },
+        { rootMargin: '400px' }
+      );
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -68,7 +89,7 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [visibleCount, items.length]);
+  }, [visibleCount, items.length, hasMoreRemote, loadingRemote, onLoadMoreRemote]);
 
   if (!loaded) {
     return (
@@ -218,6 +239,13 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
                         {name}
                       </div>
                       <div className="text-[11px] text-[#8E9BB8] truncate mt-0.5 tabular-nums">
+                        {item._certification && view !== 'canais' && (
+                          <span
+                            className={`inline-block px-1 py-px rounded text-[10px] font-bold mr-1 align-middle ${certificationBadgeClass(item._certification)}`}
+                          >
+                            {certificationLabel(item._certification)}
+                          </span>
+                        )}
                         {view === 'canais'
                           ? 'Ao vivo'
                           : `${item.rating ? `★ ${item.rating}` : view === 'series' ? 'Série' : 'Filme'}${
@@ -274,6 +302,20 @@ export const MediaGrid: React.FC<MediaGridProps> = ({
             </button>
           </div>
         )}
+
+        {visibleCount >= items.length && hasMoreRemote && (
+          <div ref={sentinelRef} className="py-6 text-center">
+            <button
+              type="button"
+              disabled={loadingRemote}
+              onClick={() => onLoadMoreRemote?.()}
+              className="px-5 py-2 rounded-xl bg-[#11182A] hover:bg-[#286BFF] border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {loadingRemote ? 'A carregar…' : 'Carregar mais desta categoria'}
+            </button>
+          </div>
+        )}
+        {visibleCount >= items.length && !hasMoreRemote && <div ref={sentinelRef} />}
       </div>
     </section>
   );

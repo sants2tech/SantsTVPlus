@@ -153,6 +153,35 @@ async function startServer() {
     }
   });
 
+  // Descoberta TMDB e géneros (dev local; na Vercel são api/discover.ts
+  // e api/genres.ts). Mesmo padrão de delegação do /api/poster.
+  app.get('/api/discover', async (req, res) => {
+    try {
+      const { default: discoverHandler } = await import('./api/discover.ts');
+      await discoverHandler(req, res);
+    } catch {
+      res.status(200).json({ results: [], page: 1, totalPages: 0, totalResults: 0 });
+    }
+  });
+
+  app.get('/api/genres', async (req, res) => {
+    try {
+      const { default: genresHandler } = await import('./api/genres.ts');
+      await genresHandler(req, res);
+    } catch {
+      res.status(200).json({ genres: [] });
+    }
+  });
+
+  app.get('/api/certification', async (req, res) => {
+    try {
+      const { default: certificationHandler } = await import('./api/certification.ts');
+      await certificationHandler(req, res);
+    } catch {
+      res.status(200).json({ certification: null });
+    }
+  });
+
   app.options('/api/embedtv/:resource', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');

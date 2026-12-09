@@ -9,6 +9,11 @@ import { Ban, Check, Play, Plus, X } from 'lucide-react';
 import type { MediaItem, MediaKind, SantsTVEpisode } from '../types/media';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import { useEnrichedItems } from '../utils/posterCache';
+import {
+  certificationBadgeClass,
+  certificationLabel,
+  useCertification,
+} from '../utils/tmdbCatalog';
 import { MediaImage } from './MediaImage';
 
 export interface DetailModalProps {
@@ -48,6 +53,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const image = itemImg(enrichedItem);
   const year = enrichedItem.releasedate || enrichedItem.releaseDate || enrichedItem.year || '';
   const genre = enrichedItem.genre || (enrichedItem.genres || []).slice(0, 3).join(', ');
+  // Classificação indicativa: a do item (quando já conhecida) ou a pedida
+  // ao TMDB só para este título aberto — nunca inventada.
+  const certFromHook = useCertification(
+    view === 'series' ? 'tv' : 'movie',
+    enrichedItem._tmdbId
+  );
+  const certification = enrichedItem._certification || certFromHook || null;
   const summary = String(
     enrichedItem.plot || enrichedItem.description || enrichedItem.overview || ''
   ).trim();
@@ -80,9 +92,19 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         <div className="p-5 space-y-4">
           <div>
             <h2 className="font-display text-2xl font-extrabold text-white">{title}</h2>
-            <p className="text-xs text-[#8E9BB8] mt-1">
-              {[year ? String(year).slice(0, 4) : '', genre, enrichedItem.rating ? `★ ${enrichedItem.rating}` : '', enrichedItem.category_name].filter(Boolean).join(' · ')}
-            </p>
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              <p className="text-xs text-[#8E9BB8]">
+                {[year ? String(year).slice(0, 4) : '', genre, enrichedItem.rating ? `★ ${enrichedItem.rating}` : '', enrichedItem.category_name].filter(Boolean).join(' · ')}
+              </p>
+              {certification && view !== 'canais' && (
+                <span
+                  className={`inline-block px-1.5 py-0.5 rounded text-[11px] font-bold ${certificationBadgeClass(certification)}`}
+                  title="Classificação indicativa (TMDB)"
+                >
+                  {certificationLabel(certification)}
+                </span>
+              )}
+            </div>
             {summary && <p className="text-sm text-[#F4F7FF]/85 mt-3 leading-relaxed">{summary}</p>}
           </div>
 
