@@ -50,6 +50,7 @@ import {
   parseSantsTVSeriesShard,
   rankSantsTVSources,
   slugifyName,
+  type SantsTVIndice,
 } from '../utils/santstvParser';
 import { nixplayMovieUrl, nixplaySeriesUrl, probeNixplayUrl } from '../utils/nixplay';
 import { proxySourceUrl, proxyStreamUrl } from '../utils/streamProxy';
@@ -335,15 +336,39 @@ export async function fetchSantsTVVod(vodUrl: string): Promise<SantsTVVodResult>
   };
 }
 
-/** Episódios de uma série SantsTV (carregados a pedido no detalhe). */
+/** Episódios de uma série SantsTV (carregados a pedido no detalhe).
+ *
+ * Rápido por desenho: o `indice.txt` (só com as bases de tokens) fica
+ * em memória por base — não se volta a buscar em cada série — e o
+ * ficheiro de episódios é pedido em paralelo com ele. O `fichas.txt`
+ * (3,3 MB, 40 mil linhas) NÃO bloqueia a lista: só é consultado quando
+ * algum episódio não tem nenhuma fonte https — ou seja, quando o id do
+ * TMDB é mesmo preciso para lhe dar a URL NixPlay determinística. Uma
+ * série como Breaking Bad, cujos episódios já trazem tokens `19:` (https),
+ * nunca espera pelo fichas: a lista aparece assim que o ficheiro de
+ * episódios chega (~1 s), em vez dos ~8 s da carga sequencial anterior
+ * (indice → episódios → fichas).
+ */
+const indiceCache = new Map<string, Promise<SantsTVIndice | null>>();
+
+async function fetchCachedIndice(base: string): Promise<SantsTVIndice | null> {
+  let cached = indiceCache.get(base);
+  if (!cached) {
+    cached = (async () => {
+      const hit = await firstOk([cacheBusted(`${base}indice.txt`), cacheBusted(`${base}index.txt`)]);
+      if (!hit) return null;
+      return parseSantsTVIndiceTxt(hit.text);
+    })();
+    indiceCache.set(base, cached);
+  }
+  return cached;
+}
+
 export async function fetchSantsTVSeriesEpisodesFor(
   item: MediaItem,
   vodUrl: string
 ): Promise<Record<string, SantsTVEpisode[]>> {
   const base = normalizeSantsTVBaseUrl(vodUrl, DEFAULT_SANTSTV_VOD_URL);
-  const indiceHit = await firstOk([cacheBusted(`${base}indice.txt`), cacheBusted(`${base}index.txt`)]);
-  if (!indiceHit) return {};
-  const indice = parseSantsTVIndiceTxt(indiceHit.text);
   const name = item.name || item.title || '';
   const letter = (name.trim().charAt(0) || '#').toUpperCase();
   // Os episódios NÃO vivem em `series-<letra>.txt` (esse ficheiro só
@@ -353,14 +378,23 @@ export async function fetchSantsTVSeriesEpisodesFor(
   // `episodios()` do vodService do Saimo. O pedaço vem da coluna 3 do
   // índice (`santstv_part`, já guardado pelo parser da série).
   const part = Number(item.santstv_part) || 0;
-  const partText = await fetchSeriesPartText(base, letter, part);
-  if (!partText) return {};
+  const [indice, partText] = await Promise.all([
+    fetchCachedIndice(base),
+    fetchSeriesPartText(base, letter, part),
+  ]);
+  if (!indice || !partText) return {};
   const eps = parseSantsTVSeriesEpisodes(partText, name, String(item.year || ''), indice.baseMap);
   if (!Object.keys(eps).length) return {};
   // Fonte NixPlay determinística por id do TMDB (prioridade #1 do
   // `/api/stream` do Saimo): episódios que no ficheiro só têm fontes
   // http bloqueadas ganham a URL `nixplay.lat/series/.../<id>/<t>/<e>`.
-  // O id vem do cabeçalho `@Título [id]`, do item, ou do fichas.txt.
+  // O id vem do cabeçalho `@Título [id]` ou do item — e só quando
+  // nenhum dos dois o traz E algum episódio precisa dele é que o
+  // `fichas.txt` (3,3 MB) é consultado; nunca bloqueia a lista.
+  const needsNixplay = Object.values(eps).some((seasonEps) =>
+    seasonEps.some((ep) => !(ep.sources || []).some((s) => /^https:/i.test(s.url)))
+  );
+  if (!needsNixplay) return eps;
   const tmdbId =
     (item._tmdbId ? String(item._tmdbId) : '') ||
     extractSeriesTmdbId(partText, name, String(item.year || '')) ||

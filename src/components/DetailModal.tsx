@@ -22,6 +22,8 @@ export interface DetailModalProps {
   isFavorite: boolean;
   related: MediaItem[];
   episodes?: Record<string, SantsTVEpisode[]> | null;
+  /** Os episódios estão a ser carregados (o detalhe carrega-os sozinho). */
+  episodesLoading?: boolean;
   /** De onde vieram os episódios (ex.: "Episódios via addon Stremio · Cinemeta"). */
   episodesSourceLabel?: string | null;
   /** Explicação quando a série não tem episódios em lado nenhum. */
@@ -42,6 +44,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   isFavorite,
   related,
   episodes,
+  episodesLoading,
   episodesSourceLabel,
   noEpisodesHint,
   onLoadEpisodes,
@@ -147,7 +150,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           {view === 'series' && (
             <div>
               <h3 className="font-display font-bold text-white mb-2">Episódios</h3>
-              {!episodes && onLoadEpisodes && (
+              {episodesLoading && !episodes && (
+                <p className="text-sm text-[#8E9BB8]">A carregar episódios…</p>
+              )}
+              {!episodes && !episodesLoading && onLoadEpisodes && (
                 <button
                   type="button"
                   onClick={() => onLoadEpisodes(enrichedItem)}

@@ -15,10 +15,14 @@
 //    watchdog arma-se no início de loadSource, antes de video.play(),
 //    para um play() pendurado nunca deixar o player sem watchdog;
 //  - erro fatal (hls.js, erro nativo do <video> ou resolução falhada):
-//    repete-se a mesma fonte uma vez após ~3 s ("A tentar novamente…"),
-//    depois troca-se para a próxima fonte quando existe; sem mais
-//    fontes, o cartão de erro só aparece após ~8 s desde a primeira
-//    tentativa — nunca instantâneo, nunca silêncio de 25 s;
+//    repete-se a mesma fonte uma vez após ~3 s ("A tentar novamente…")
+//    — a repetição de uma fonte https direta vai pelo /api/proxy, que
+//    resolve o DNS no servidor e reescreve os segmentos contra a URL
+//    final (o direto bloqueado no espectador com o proxy a funcionar é
+//    o caso mais comum) — depois troca-se para a próxima fonte quando
+//    existe; sem mais fontes, o cartão de erro só aparece após ~8 s
+//    desde a primeira tentativa — nunca instantâneo, nunca silêncio
+//    de 25 s;
 //  - após ~25 s sem imagem/som, o watchdog tenta a próxima fonte;
 //  - sem mais fontes, mostra erro com botão de repetição; fechar o
 //    player desarma o erro;
@@ -65,10 +69,21 @@ import type { Category, EPGProgram, EPGResult, MediaItem, MediaKind, StreamSourc
 import { elapsedProgramPercent, formatEPGTime, getCurrentAndNextEPG, programTitleText } from '../utils/epg';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import {
+  buildProxyUrl,
   extractProxiedUrl,
   isBlockedPlaceholderUrl,
+  isHttpsUrl,
+  needsProxyForSource,
   proxySourceUrl,
 } from '../utils/streamProxy';
+import { makeNestedPathLoader } from '../utils/hlsLoader';
+import {
+  audioTrackLanguageName,
+  createAudioProbe,
+  pickNextAudioTrack,
+  waitForAudibleAudio,
+  type AudioProbe,
+} from '../utils/audioSilence';
 import { startVideoPlayback } from '../utils/videoAutoplay';
 import { serverKeyForSource } from '../utils/servers';
 import { MediaImage } from './MediaImage';
@@ -135,6 +150,14 @@ export interface PlayerModalProps {
   closeOverlayRequest?: number;
   onProgress?: (seconds: number, duration: number) => void;
   onEnded?: () => void;
+  /**
+   * Áudio silencioso: o vídeo anda mas nenhuma faixa de áudio produz
+   * som (ex.: faixa predefinida AC-3, que o navegador não descodifica).
+   * O App tenta os fallbacks por título (NixPlay/Stremio) sem as fontes
+   * que falharam e devolve true se reabriu o player com outras fontes;
+   * false quando não há nada — aí a fonte falha como as outras.
+   */
+  onSilentAudio?: (item: MediaItem, view: MediaKind, failedUrls: string[]) => Promise<boolean>;
 }
 
 export const PlayerModal: React.FC<PlayerModalProps> = ({
@@ -158,6 +181,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   closeOverlayRequest,
   onProgress,
   onEnded,
+  onSilentAudio,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -204,10 +228,50 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   // já foi usada; firstAttemptAtRef marca a primeira tentativa da fonte
   // (período mínimo até ao cartão de erro); failureHandledRef evita que
   // a mesma falha conte duas vezes (ex.: erro do hls.js + erro nativo
-  // do <video> para a mesma fonte).
-  const attemptRef = useRef({ index: -1, attempt: 0, retried: false });
+  // do <video> para a mesma fonte). `proxyTried` marca que esta fonte já
+  // foi tentada pelo proxy (ver loadSource): uma fonte https direta que
+  // falha tenta-se uma vez pelo proxy antes de se passar à próxima.
+  const attemptRef = useRef({ index: -1, attempt: 0, retried: false, proxyTried: false });
   const firstAttemptAtRef = useRef(0);
   const failureHandledRef = useRef({ index: -1, attempt: -1 });
+  // Deteção de áudio silencioso (faixa AC-3 sem som): sonda Web Audio
+  // ligada ao elemento (uma só por player) e guarda de "uma vez por
+  // fonte" para a verificação não se repetir a cada render.
+  const audioProbeRef = useRef<AudioProbe | null>(null);
+  const silenceCheckedRef = useRef(false);
+  const audioNoticeTimerRef = useRef<number | null>(null);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
+  // Refs para a verificação assíncrona de silêncio não ler estado velho.
+  const sourceIndexRef = useRef(0);
+  const audioTracksRef = useRef<PlayerTrack[]>([]);
+  const selectedAudioTrackRef = useRef(-1);
+  const effectiveSourcesRef = useRef<StreamSource[]>([]);
+  const itemRef = useRef(item);
+  itemRef.current = item;
+  const onSilentAudioRef = useRef(onSilentAudio);
+  onSilentAudioRef.current = onSilentAudio;
+  useEffect(() => {
+    sourceIndexRef.current = sourceIndex;
+  }, [sourceIndex]);
+  useEffect(() => {
+    audioTracksRef.current = audioTracks;
+  }, [audioTracks]);
+  useEffect(() => {
+    selectedAudioTrackRef.current = selectedAudioTrack;
+  }, [selectedAudioTrack]);
+  // A sonda Web Audio morre com o player (não com a fonte: fica ligada
+  // ao elemento e reutiliza-se em todas as fontes).
+  useEffect(
+    () => () => {
+      audioProbeRef.current?.dispose();
+      audioProbeRef.current = null;
+      if (audioNoticeTimerRef.current !== null) {
+        window.clearTimeout(audioNoticeTimerRef.current);
+        audioNoticeTimerRef.current = null;
+      }
+    },
+    []
+  );
   // Encaminhador: handleSourceFailure é definido depois de loadSource
   // (depende dele), mas loadSource já precisa de o chamar nos handlers
   // de erro — o ref é preenchido logo a seguir a loadSource.
@@ -229,6 +293,9 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   // 502 — é ele que deteta o bloqueio na URL final (depois dos redirects).
   const allBlocked = rawSources.length > 0 && effectiveSources.length === 0;
   const currentSource = effectiveSources[sourceIndex] || effectiveSources[0];
+  useEffect(() => {
+    effectiveSourcesRef.current = effectiveSources;
+  }, [effectiveSources]);
   const title = itemName(item);
   const { current: currentProgram, next: nextProgram } = getCurrentAndNextEPG(epg);
   const currentPct = elapsedProgramPercent(currentProgram, nowMs);
@@ -413,8 +480,93 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     setSelectedSubtitleTrack(index);
   }, []);
 
+  /**
+   * Uma fonte https direta pode ser tentada pelo proxy quando o direto
+   * falha: o proxy da própria origem resolve o DNS no servidor, segue
+   * os redirecionamentos (lixe g3→g8) e reescreve os segmentos contra a
+   * URL final — e vários CDNs recusam o IP do espectador (datacenter do
+   * navegador de teste) ou o ISP dele bloqueia o nome do CDN, enquanto
+   * o proxy (Vercel) é servido na mesma. Fontes http e protegidas já vão
+   * pelo proxy; essas nunca são "diretas", por isso ficam de fora.
+   */
+  const canTryProxy = useCallback((source: StreamSource | undefined): boolean => {
+    if (!source) return false;
+    return isHttpsUrl(source.url) && !needsProxyForSource(source);
+  }, []);
+
+  /**
+   * Áudio silencioso (faixa AC-3 que o navegador não descodifica):
+   * corre uma vez por fonte, depois de o vídeo arrancar. Se o vídeo anda,
+   * há faixa de áudio e o som está ligado, mas o nível fica a zero
+   * durante a janela, tenta-se a próxima faixa de áudio (ex.: AAC em
+   * inglês) e mede-se outra vez; sem nenhuma faixa com som, pede-se ao
+   * App os fallbacks por título (NixPlay/Stremio) e, sem eles, a fonte
+   * falha como as outras (próxima fonte / cartão de erro). Nunca falha
+   * uma fonte por silêncio quando o som está desligado, o vídeo está em
+   * pausa, ou não há faixas de áudio — nesses casos não há o que medir.
+   */
+  const checkAudioSilence = useCallback(
+    async (index: number): Promise<void> => {
+      if (silenceCheckedRef.current) return;
+      silenceCheckedRef.current = true;
+      const video = videoRef.current;
+      if (!video) return;
+      // Deixar o arranque assentar (o som pode demorar a chegar).
+      await new Promise((r) => setTimeout(r, 4000));
+      if (index !== sourceIndexRef.current || !videoRef.current) return;
+      // Som desligado de propósito (autoplay silenciado à espera de um
+      // toque): esperar até 10 s pelo toque que o liga; sem toque, não
+      // há medição — o utilizador está a ver silenciado por opção.
+      for (let waited = 0; waited < 10000; waited += 500) {
+        if (index !== sourceIndexRef.current) return;
+        if (!video.muted && video.volume > 0 && !video.paused) break;
+        if (waited >= 9500) return;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      if (video.paused || video.ended) return;
+      refreshTracks();
+      const tracks = audioTracksRef.current;
+      if (!tracks.length) return;
+      let probe = audioProbeRef.current;
+      if (!probe) {
+        probe = createAudioProbe(video);
+        audioProbeRef.current = probe;
+      }
+      if (!probe) return;
+      const tried = new Set<number>([selectedAudioTrackRef.current]);
+      let result = await waitForAudibleAudio(probe);
+      while (result === 'silent') {
+        if (index !== sourceIndexRef.current) return;
+        const next = pickNextAudioTrack(selectedAudioTrackRef.current, tracks.length, tried);
+        if (next === null) break;
+        tried.add(next);
+        selectAudioTrack(next);
+        const lang = audioTrackLanguageName(tracks[next]?.name || '');
+        setAudioNotice(
+          `A tocar o áudio em ${lang} — a faixa anterior usa um formato que este navegador não reproduz.`
+        );
+        if (audioNoticeTimerRef.current !== null) window.clearTimeout(audioNoticeTimerRef.current);
+        audioNoticeTimerRef.current = window.setTimeout(() => setAudioNotice(null), 8000);
+        await new Promise((r) => setTimeout(r, 1500));
+        if (index !== sourceIndexRef.current) return;
+        result = await waitForAudibleAudio(probe, { windowMs: 3000 });
+      }
+      if (result === 'silent') {
+        setAudioNotice(null);
+        const failedUrl = effectiveSourcesRef.current[index]?.url;
+        const replaced = await onSilentAudioRef.current?.(
+          itemRef.current,
+          view,
+          failedUrl ? [failedUrl] : []
+        );
+        if (!replaced) handleSourceFailureRef.current(index);
+      }
+    },
+    [refreshTracks, selectAudioTrack, view]
+  );
+
   const loadSource = useCallback(
-    async (index: number) => {
+    async (index: number, viaProxy = false) => {
       const video = videoRef.current;
       const source = effectiveSources[index];
       if (!video || !source) return;
@@ -422,15 +574,25 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       clearFailureTimers();
       // Nova tentativa da fonte: se o índice mudou, reinicia o contador
       // de tentativas e o relógio do período mínimo do cartão de erro.
-      // Uma repetição (mesmo índice) mantém retried=true.
+      // Uma repetição (mesmo índice) mantém retried=true. `proxyTried`
+      // marca que esta fonte já foi tentada pelo proxy.
       if (attemptRef.current.index !== index) {
-        attemptRef.current = { index, attempt: 0, retried: false };
+        attemptRef.current = { index, attempt: 0, retried: false, proxyTried: viaProxy };
         firstAttemptAtRef.current = Date.now();
+      } else if (viaProxy) {
+        attemptRef.current.proxyTried = true;
       }
       attemptRef.current.attempt += 1;
       setIsStalled(false);
       setMutedAutoplay(false);
       setNeedsGesture(false);
+      // Nova fonte, nova verificação de silêncio (uma vez por fonte).
+      silenceCheckedRef.current = false;
+      setAudioNotice(null);
+      if (audioNoticeTimerRef.current !== null) {
+        window.clearTimeout(audioNoticeTimerRef.current);
+        audioNoticeTimerRef.current = null;
+      }
       setStatus('A ligar…');
       startedRef.current = false;
       openedAtRef.current = Date.now();
@@ -485,11 +647,18 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       // proxy (resolveItemSources no App) passam como estão, e fontes
       // que chegam cruas (episódios de séries) são encaminhadas aqui.
       // Para embeds, a URL resolvida herda os cabeçalhos da fonte.
-      playUrl = proxySourceUrl(
-        source.kind === 'embed'
-          ? { url: playUrl, referer: source.referer, userAgent: source.userAgent }
-          : source
-      );
+      // `viaProxy` (repetição de uma fonte direta que falhou): a mesma
+      // fonte é pedida ao /api/proxy, que resolve o DNS no servidor,
+      // segue os redirecionamentos e reescreve os segmentos contra a
+      // URL final — é o que salva o canal quando o direto é bloqueado
+      // (IP de datacenter, DNS do ISP) e o proxy não é.
+      playUrl = viaProxy
+        ? buildProxyUrl(playUrl, '', { referer: source.referer, userAgent: source.userAgent })
+        : proxySourceUrl(
+            source.kind === 'embed'
+              ? { url: playUrl, referer: source.referer, userAgent: source.userAgent }
+              : source
+          );
 
       // Sem controlo de volume no player: o vídeo toca sempre no volume
       // normal (o volume padrão do navegador já é 1; forçamos aqui para o
@@ -509,7 +678,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       // esse atraso que empurrava arranques lentos para o cartão de erro.
       try {
         if (isHls && Hls.isSupported()) {
-          const hls = new Hls({ maxBufferLength: 30 });
+          // Direto: carregador com a correção da pasta dos segmentos
+          // (igual ao Saimo): playlists de proxy de terceiros guardam os
+          // segmentos na pasta do parâmetro `url=`. Pelo proxy usa-se o
+          // carregador padrão — o proxy já reescreve os segmentos.
+          const hls = new Hls({
+            maxBufferLength: 30,
+            ...(viaProxy ? {} : { loader: makeNestedPathLoader(playUrl) }),
+          });
           hlsRef.current = hls;
           hls.loadSource(playUrl);
           hls.attachMedia(video);
@@ -548,6 +724,12 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
           disarmWatchdog();
           setStatus('Toque para reproduzir.');
         }
+        if (playback.started) {
+          // Vídeo a andar: verificar se alguma faixa de áudio produz
+          // som — uma faixa AC-3 sem som não dispara erro nenhum
+          // sozinha, e o vídeo ficava mudo para sempre.
+          void checkAudioSilence(index);
+        }
         // play() rejeitado por outro motivo (rede/decodificação): o
         // onError do <video> / watchdog tratam como antes.
       } catch {
@@ -556,7 +738,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         handleSourceFailureRef.current(index);
       }
     },
-    [armWatchdog, clearFailureTimers, disarmWatchdog, effectiveSources, refreshTracks]
+    [armWatchdog, checkAudioSilence, clearFailureTimers, disarmWatchdog, effectiveSources, refreshTracks]
   );
 
   // --- Falha de uma fonte: repetir, trocar ou mostrar o erro ------------
@@ -587,12 +769,23 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       }
       failureHandledRef.current = { index, attempt: attempt.attempt };
       if (attempt.index !== index || !attempt.retried) {
-        attemptRef.current = { index, attempt: attempt.attempt, retried: true };
+        attemptRef.current = {
+          index,
+          attempt: attempt.attempt,
+          retried: true,
+          proxyTried: attempt.proxyTried,
+        };
         setStatus('A tentar novamente…');
+        // A repetição de uma fonte https direta que falhou vai pelo
+        // proxy (o direto bloqueado no espectador com o proxy a
+        // funcionar é o caso mais comum: IP de datacenter, DNS do ISP).
+        // Sem proxy elegível, repete-se direto como antes.
+        const useProxy = canTryProxy(effectiveSources[index]) && !attempt.proxyTried;
+        if (useProxy) attemptRef.current.proxyTried = true;
         if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
         retryTimerRef.current = window.setTimeout(() => {
           retryTimerRef.current = null;
-          void loadSource(index);
+          void loadSource(index, useProxy);
         }, RETRY_DELAY_MS);
         return;
       }
@@ -616,7 +809,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
         showCard();
       }
     },
-    [effectiveSources.length, loadSource, sourceIndex]
+    [canTryProxy, effectiveSources, loadSource, sourceIndex]
   );
 
   useEffect(() => {
@@ -653,15 +846,24 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item, view]);
 
-  // Quando o watchdog dispara e há outra fonte, troca automaticamente.
+  // Quando o watchdog dispara: uma fonte https direta parada tenta-se
+  // primeiro pelo proxy (a mesma fonte, outro caminho); só sem proxy
+  // elegível — ou já tentado — se troca para a próxima fonte.
   useEffect(() => {
     if (!isStalled) return;
+    const source = effectiveSources[sourceIndex];
+    if (source && canTryProxy(source) && !attemptRef.current.proxyTried) {
+      attemptRef.current.proxyTried = true;
+      setIsStalled(false);
+      void loadSource(sourceIndex, true);
+      return;
+    }
     if (sourceIndex + 1 < effectiveSources.length) {
       const next = sourceIndex + 1;
       setSourceIndex(next);
       void loadSource(next);
     }
-  }, [isStalled, sourceIndex, effectiveSources.length, loadSource]);
+  }, [canTryProxy, effectiveSources, isStalled, loadSource, sourceIndex]);
 
   // --- Ações do player -------------------------------------------------------
   const retry = useCallback(() => {
@@ -669,7 +871,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
     setMutedAutoplay(false);
     setNeedsGesture(false);
     // Repetição manual: a fonte ganha uma nova tentativa + repetição.
-    attemptRef.current = { index: sourceIndex, attempt: 0, retried: false };
+    attemptRef.current = { index: sourceIndex, attempt: 0, retried: false, proxyTried: false };
     setIsStalled(false);
     void loadSource(sourceIndex);
   }, [clearFailureTimers, loadSource, sourceIndex]);
@@ -1056,6 +1258,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             O navegador bloqueou a reprodução automática com som.
           </span>
         </button>
+      )}
+
+      {/* Faixa de áudio trocada porque a anterior não produzia som
+          (ex.: AC-3 que o navegador não descodifica). Não bloqueia toques. */}
+      {audioNotice && !isStalled && (
+        <div className="absolute bottom-24 inset-x-0 z-20 flex justify-center pointer-events-none">
+          <div className="text-sm text-white/90 bg-black/60 px-4 py-2 rounded-full">{audioNotice}</div>
+        </div>
       )}
 
       {/* A tocar silenciado por causa do autoplay: um toque no vídeo

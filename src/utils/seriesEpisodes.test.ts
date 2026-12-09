@@ -215,3 +215,70 @@ test('fetchNixplayMovieFallback: sonda diz que não existe em dub nem leg → va
     restore();
   }
 });
+
+// --- Carga rápida de episódios (regressão do atraso de ~8 s) ---------------
+// Antes, a lista só aparecia depois de indice → episódios → fichas.txt
+// (3,3 MB) em sequência. Agora o fichas só é consultado quando algum
+// episódio precisa mesmo dele, e o indice fica em memória por base.
+function mockFetchCounting(routes: Record<string, string>) {
+  const requested: string[] = [];
+  const originalFetch = globalThis.fetch;
+  (globalThis as any).fetch = async (url: unknown, _init?: unknown) => {
+    const u = String(url);
+    requested.push(u);
+    for (const [key, value] of Object.entries(routes)) {
+      if (!u.includes(key)) continue;
+      return {
+        ok: true,
+        status: 200,
+        url: u,
+        headers: { get: () => 'text/plain' },
+        text: async () => value,
+      };
+    }
+    return { ok: false, status: 404, url: u, headers: { get: () => null }, text: async () => '' };
+  };
+  return {
+    requested,
+    restore: () => {
+      globalThis.fetch = originalFetch;
+    },
+  };
+}
+
+test('fetchSantsTVSeriesEpisodesFor: episódios já com https NÃO esperam pelo fichas.txt', async () => {
+  const { requested, restore } = mockFetchCounting({
+    'indice.txt': INDICE,
+    'series-M-0.txt': PART_M0,
+    'fichas.txt': FICHAS,
+  });
+  try {
+    const eps = await fetchSantsTVSeriesEpisodesFor(serieItem(), 'https://vod7.test/');
+    assert.equal(eps['1'].length, 3);
+    // Todos os episódios já trazem token 19: (https): o fichas.txt, de
+    // 3,3 MB, nunca chega a ser pedido — era ele que atrasava a lista.
+    assert.equal(
+      requested.some((u) => u.includes('fichas.txt')),
+      false
+    );
+    assert.equal(requested.some((u) => u.includes('series-M-0.txt')), true);
+  } finally {
+    restore();
+  }
+});
+
+test('fetchSantsTVSeriesEpisodesFor: o indice fica em memória — segunda série não o volta a buscar', async () => {
+  const { requested, restore } = mockFetchCounting({
+    'indice.txt': INDICE,
+    'series-M-0.txt': PART_M0,
+    'fichas.txt': FICHAS,
+  });
+  try {
+    await fetchSantsTVSeriesEpisodesFor(serieItem(), 'https://vod8.test/');
+    await fetchSantsTVSeriesEpisodesFor(serieItem(), 'https://vod8.test/');
+    assert.equal(requested.filter((u) => u.includes('indice.txt')).length, 1);
+    assert.equal(requested.filter((u) => u.includes('series-M-0.txt')).length, 2);
+  } finally {
+    restore();
+  }
+});

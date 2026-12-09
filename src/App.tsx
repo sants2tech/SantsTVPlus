@@ -245,8 +245,14 @@ export default function App(): React.ReactElement {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
   const [playing, setPlaying] = useState<PlayingState | null>(null);
+  const playingRef = useRef<PlayingState | null>(null);
+  playingRef.current = playing;
   const [detail, setDetail] = useState<DetailState | null>(null);
   const [detailEpisodes, setDetailEpisodes] = useState<Record<string, SantsTVEpisode[]> | null>(null);
+  // A carregar os episódios do detalhe (o detalhe abre a série e a
+  // lista carrega sozinha — sem botão "Carregar episódios").
+  const [detailEpisodesLoading, setDetailEpisodesLoading] = useState(false);
+  const detailEpisodesLoadTokenRef = useRef(0);
   // De onde vieram os episódios do detalhe (ex.: via addon Stremio) e a
   // explicação quando a série não tem episódios em lado nenhum.
   const [detailEpisodesSource, setDetailEpisodesSource] = useState<string | null>(null);
@@ -687,6 +693,34 @@ export default function App(): React.ReactElement {
     [stremioAddons]
   );
 
+  /**
+   * Fallback Stremio por título (+ano): o mesmo título num addon Stremio
+   * ativo já carregado. Usado pelo playItem (sem fontes úteis) e pelo
+   * áudio silencioso (a fonte "toca" mas sem som). `tried` diz se o
+   * casamento existiu (para o cartão de erro saber que já se tentou);
+   * `sources` são as fontes encontradas (vazio quando não há). Nunca
+   * contorna o filtro de servidores.
+   */
+  const tryStremioTitleFallback = useCallback(
+    async (item: MediaItem, view: MediaKind): Promise<{ tried: boolean; sources: StreamSource[] }> => {
+      if (view !== 'filmes' && view !== 'series') return { tried: false, sources: [] };
+      if (item.addon_id) return { tried: false, sources: [] };
+      const match = findStremioTitleMatch(
+        catalogs[view].items,
+        item.name || item.title || '',
+        item.year
+      );
+      if (!match || !match.addon_id) return { tried: false, sources: [] };
+      if (disabledServers.has(addonServerKey('stremio', match.addon_id))) {
+        return { tried: false, sources: [] };
+      }
+      const rawFallback = await fetchStremioItemStreams(match);
+      const sources = filterSourcesByServers(rawFallback, disabledServers);
+      return { tried: true, sources };
+    },
+    [catalogs, disabledServers, fetchStremioItemStreams]
+  );
+
   const playItem = useCallback(
     async (item: MediaItem, view: MediaKind, episode?: SantsTVEpisode) => {
       let sources: StreamSource[] = [];
@@ -793,19 +827,11 @@ export default function App(): React.ReactElement {
         !blockedByServerFilter &&
         (sources.length === 0 || sources.every((s) => isBlockedPlaceholderUrl(s.url)))
       ) {
-        const match = findStremioTitleMatch(
-          catalogs[view].items,
-          item.name || item.title || '',
-          item.year
-        );
-        if (match && match.addon_id && !disabledServers.has(addonServerKey('stremio', match.addon_id))) {
-          stremioFallbackTried = true;
-          const rawFallback = await fetchStremioItemStreams(match);
-          const fallbackSources = filterSourcesByServers(rawFallback, disabledServers);
-          if (fallbackSources.length) {
-            sources = fallbackSources;
-            episodeSources = undefined;
-          }
+        const fb = await tryStremioTitleFallback(item, view);
+        if (fb.tried) stremioFallbackTried = true;
+        if (fb.sources.length) {
+          sources = fb.sources;
+          episodeSources = undefined;
         }
       }
       setDetail(null);
@@ -827,7 +853,44 @@ export default function App(): React.ReactElement {
         setLastLiveChannel({ id: entry.id, name: entry.name });
       }
     },
-    [stremioAddons, guideChannel, activeChannelId, recordHistory, disabledServers, catalogs, fetchStremioItemStreams, listSources]
+    [stremioAddons, guideChannel, activeChannelId, recordHistory, disabledServers, fetchStremioItemStreams, listSources, tryStremioTitleFallback]
+  );
+
+  /**
+   * Áudio silencioso: o player já trocou de faixa de áudio e nenhuma
+   * produziu som (ex.: faixa predefinida AC-3, que o navegador não
+   * descodifica). Tentam-se os fallbacks por título sem as fontes que
+   * falharam (NixPlay por TMDB nos filmes, depois Stremio) e o player
+   * reabre com elas — a `key` do PlayerModal muda com as fontes e ele
+   * remonta. Devolve true se reabriu, false quando não há mais nada
+   * (o player falha a fonte como as outras).
+   */
+  const handleSilentAudio = useCallback(
+    async (item: MediaItem, view: MediaKind, failedUrls: string[]): Promise<boolean> => {
+      if (view !== 'filmes' && view !== 'series') return false;
+      const current = playingRef.current;
+      if (!current || itemId(current.item) !== itemId(item)) return false;
+      const failed = new Set((failedUrls || []).map((u) => String(u)));
+      let sources: StreamSource[] = [];
+      if (view === 'filmes') {
+        const nix = await fetchNixplayMovieFallback(listSources.vodUrl, item);
+        sources = filterSourcesByServers(nix, disabledServers).filter((s) => !failed.has(s.url));
+      }
+      if (!sources.length) {
+        const fb = await tryStremioTitleFallback(item, view);
+        sources = fb.sources.filter((s) => !failed.has(s.url));
+      }
+      if (!sources.length) return false;
+      const stillOpen = playingRef.current;
+      if (!stillOpen || itemId(stillOpen.item) !== itemId(item)) return false;
+      setPlaying((prev) =>
+        prev
+          ? { ...prev, item, view, sources, episodeSources: undefined, stremioFallbackTried: true }
+          : prev
+      );
+      return true;
+    },
+    [disabledServers, listSources, tryStremioTitleFallback]
   );
 
   const playLastChannel = useCallback(() => {
@@ -916,6 +979,9 @@ export default function App(): React.ReactElement {
   }, [catalogs, categoryPrefs]);
 
   const openDetail = useCallback((item: MediaItem, view: MediaKind) => {
+    // Uma carga de episódios anterior fica sem efeito (o token invalida-a).
+    detailEpisodesLoadTokenRef.current += 1;
+    setDetailEpisodesLoading(false);
     setDetailEpisodes(null);
     setDetailEpisodesSource(null);
     setDetailNoEpisodesHint(null);
@@ -924,31 +990,34 @@ export default function App(): React.ReactElement {
 
   const loadDetailEpisodes = useCallback(
     async (item: MediaItem) => {
-      let eps: Record<string, SantsTVEpisode[]> = {};
-      let sourceLabel: string | null = null;
-      let noEpsHint: string | null = null;
-      if (normalizeListSourceKind(listSources.sourceKind) === 'xtream' && listSources.xtream) {
-        // Episódios Xtream: get_series_info do painel.
-        eps = await fetchXtreamSeriesEpisodes(
-          listSources.xtream,
-          String(item._srcId || item.series_id || '')
-        ).catch(() => ({}));
-      } else if (item.addon_id) {
-        // Série de addon Stremio: episódios via /meta do addon (a lista
-        // Saimo não tem episódios, e o detalhe Stremio também não os
-        // tinha — era "Nenhum episódio encontrado" para todas as séries).
-        const addon = stremioAddons.find((a) => a.id === item.addon_id && a.enabled);
-        if (addon) {
-          eps = await fetchStremioMetaEpisodes(
-            addon.baseUrl,
-            addon.id,
-            String(item._srcId || '')
+      const token = ++detailEpisodesLoadTokenRef.current;
+      setDetailEpisodesLoading(true);
+      try {
+        let eps: Record<string, SantsTVEpisode[]> = {};
+        let sourceLabel: string | null = null;
+        let noEpsHint: string | null = null;
+        if (normalizeListSourceKind(listSources.sourceKind) === 'xtream' && listSources.xtream) {
+          // Episódios Xtream: get_series_info do painel.
+          eps = await fetchXtreamSeriesEpisodes(
+            listSources.xtream,
+            String(item._srcId || item.series_id || '')
           ).catch(() => ({}));
-          if (Object.keys(eps).length) {
-            sourceLabel = `Episódios via addon Stremio · ${addon.name}`;
+        } else if (item.addon_id) {
+          // Série de addon Stremio: episódios via /meta do addon (a lista
+          // Saimo não tem episódios, e o detalhe Stremio também não os
+          // tinha — era "Nenhum episódio encontrado" para todas as séries).
+          const addon = stremioAddons.find((a) => a.id === item.addon_id && a.enabled);
+          if (addon) {
+            eps = await fetchStremioMetaEpisodes(
+              addon.baseUrl,
+              addon.id,
+              String(item._srcId || '')
+            ).catch(() => ({}));
+            if (Object.keys(eps).length) {
+              sourceLabel = `Episódios via addon Stremio · ${addon.name}`;
+            }
           }
-        }
-      } else {
+        } else {
         eps = await fetchSantsTVSeriesEpisodesFor(item, listSources.vodUrl).catch(() => ({}));
         if (!Object.keys(eps).length) {
           // Sem episódios no ficheiro de episódios da lista Saimo:
@@ -979,13 +1048,30 @@ export default function App(): React.ReactElement {
           }
         }
       }
+      // O detalhe pode ter mudado enquanto a carga corria (o utilizador
+      // abriu outra série): resultados velhos são descartados.
+      if (detailEpisodesLoadTokenRef.current !== token) return;
       setDetailEpisodes(eps);
       setDetailEpisodesSource(sourceLabel);
       setDetailNoEpisodesHint(noEpsHint);
       setDetail((d) => (d ? { ...d, item: { ...d.item, episodes: eps } } : d));
+      } finally {
+        if (detailEpisodesLoadTokenRef.current === token) setDetailEpisodesLoading(false);
+      }
     },
     [listSources, stremioAddons, catalogs]
   );
+
+  // Os episódios carregam sozinhos ao abrir o detalhe da série (igual
+  // ao Saimo, que os carrega na abertura): sem botão "Carregar
+  // episódios" — era o botão + os ~8 s de carga que faziam o utilizador
+  // concluir que não havia episódios. O detalhe mostra "A carregar
+  // episódios…" enquanto a carga corre.
+  useEffect(() => {
+    if (!detail || detail.view !== 'series') return;
+    if (detailEpisodes !== null || detailEpisodesLoading) return;
+    void loadDetailEpisodes(detail.item);
+  }, [detail, detailEpisodes, detailEpisodesLoading, loadDetailEpisodes]);
 
   const selectView = useCallback((next: NavView, focus?: 'general' | 'parental') => {
     setView(next);
@@ -1418,6 +1504,7 @@ export default function App(): React.ReactElement {
           isFavorite={favoriteIds.includes(itemId(detail.item))}
           related={detailRelated}
           episodes={detailEpisodes}
+          episodesLoading={detailEpisodesLoading}
           episodesSourceLabel={detailEpisodesSource}
           noEpisodesHint={detailNoEpisodesHint}
           onLoadEpisodes={detail.view === 'series' ? (item) => void loadDetailEpisodes(item) : undefined}
@@ -1438,12 +1525,14 @@ export default function App(): React.ReactElement {
 
       {playing && (
         <PlayerModal
+          key={`${itemId(playing.item)}|${playing.sources.length}|${playing.sources[0]?.url ?? ''}`}
           item={playing.item}
           view={playing.view}
           sources={playing.sources}
           episodeSources={playing.episodeSources}
           blockedByServerFilter={playing.blockedByServerFilter}
           stremioFallbackTried={playing.stremioFallbackTried}
+          onSilentAudio={handleSilentAudio}
           epg={
             playing.view === 'canais'
               ? epgByChannelId[itemId(playing.item)] || null
