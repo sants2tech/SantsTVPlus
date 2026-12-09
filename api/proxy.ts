@@ -159,6 +159,31 @@ function originOf(req: any): string {
 }
 
 /**
+ * Placeholder de "bloqueado" do fornecedor de VOD: os mp4 http da lista
+ * (encontreaquix.org / dbonline.tech-cdn.top) redirecionam todos para o
+ * host workers.dev do fornecedor. A UAs não-navegador ele serve o ficheiro
+ * `bloqueado.mp4` (~99 KB); a UAs de navegador (a do proxy e a do <video>)
+ * serve um ficheiro gigante de engodo em
+ * `/t/<token>/u/Teste-Completo.24Horas-U8Up/...` — tamanho diferente a cada
+ * pedido, sem moov útil, nunca o filme pedido. Por isso, nesse host
+ * QUALQUER caminho é bloqueio; fora dele, só `/bloqueado.mp4`. Deteta-se
+ * pela URL FINAL (depois dos redirecionamentos, em upstream.url) e
+ * responde-se 502, para o player tratar a fonte como falhada e passar à
+ * próxima.
+ */
+const BLOCKED_PLACEHOLDER_HOST = 'blue-dawn-7934.oo44yryo0fjv.workers.dev';
+
+function isBlockedPlaceholderUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(String(raw || '').trim());
+    if (parsed.hostname.toLowerCase() === BLOCKED_PLACEHOLDER_HOST) return true;
+    return /(^|\/)bloqueado\.mp4$/i.test(parsed.pathname);
+  } catch {
+    return /(^|\/)bloqueado\.mp4(\?|$)/i.test(String(raw || ''));
+  }
+}
+
+/**
  * Transmite o corpo do upstream para `res` aos poucos, com timeout de
  * inatividade (20 s sem dados → aborta). Sem isto, um mp4 sem Range era
  * carregado inteiro em memória (GBs) e abortava aos 15 s com 502 — o
@@ -239,6 +264,13 @@ export default async function handler(req: any, res: any): Promise<void> {
     // live.lixe.net /hls/g3/... responde 302 para /hls/g8/... e a
     // playlist g8 usa segmentos relativos — resolvê-los contra g3 dá 404.
     const finalUrl = upstream.url || rawUrl;
+    // Placeholder de bloqueio do fornecedor: nunca se transmite o
+    // `bloqueado.mp4` como se fosse o vídeo — 502, para o player
+    // passar à próxima fonte (ou mostrar o cartão de erro).
+    if (isBlockedPlaceholderUrl(finalUrl) || isBlockedPlaceholderUrl(rawUrl)) {
+      res.status(502).json({ error: 'Fonte bloqueada pelo fornecedor.' });
+      return;
+    }
     const contentType = upstream.headers.get('content-type') || '';
     const isPlaylist =
       /\.m3u8(\?|$)/i.test(finalUrl) ||

@@ -46,6 +46,13 @@ export interface SantsTVEpisode {
   season: string;
   episode: string;
   sources?: StreamSource[];
+  /**
+   * Episódio Stremio (via /meta do addon): id do stream
+   * `<id-da-série>:<temporada>:<episódio>`; os streams resolvem-se na
+   * hora de tocar. `addonId` diz de que addon veio.
+   */
+  stremioStreamId?: string;
+  addonId?: string;
 }
 
 /** Item de catálogo: canal, filme, série ou evento ao vivo. */

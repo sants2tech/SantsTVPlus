@@ -22,6 +22,10 @@ export interface DetailModalProps {
   isFavorite: boolean;
   related: MediaItem[];
   episodes?: Record<string, SantsTVEpisode[]> | null;
+  /** De onde vieram os episódios (ex.: "Episódios via addon Stremio · Cinemeta"). */
+  episodesSourceLabel?: string | null;
+  /** Explicação quando a série não tem episódios em lado nenhum. */
+  noEpisodesHint?: string | null;
   onLoadEpisodes?: (item: MediaItem) => void;
   onPlay: (item: MediaItem, view: MediaKind, episode?: SantsTVEpisode) => void;
   onOpenItem: (item: MediaItem, view: MediaKind) => void;
@@ -36,6 +40,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   isFavorite,
   related,
   episodes,
+  episodesSourceLabel,
+  noEpisodesHint,
   onLoadEpisodes,
   onPlay,
   onOpenItem,
@@ -148,7 +154,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 </button>
               )}
               {episodes && seasons.length === 0 && (
-                <p className="text-sm text-[#8E9BB8]">Nenhum episódio encontrado para esta série.</p>
+                <p className="text-sm text-[#8E9BB8]">
+                  Nenhum episódio encontrado para esta série.
+                  {noEpisodesHint ? ` ${noEpisodesHint}` : ''}
+                </p>
+              )}
+              {episodes && seasons.length > 0 && episodesSourceLabel && (
+                <p className="text-xs text-[#8E9BB8] mb-2">{episodesSourceLabel}</p>
               )}
               {seasons.length > 1 && (
                 <div className="flex gap-2 mb-3 overflow-x-auto no-scrollbar">

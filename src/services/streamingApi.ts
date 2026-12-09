@@ -56,13 +56,13 @@ const FETCH_TIMEOUT_MS = 12000;
 
 export async function fetchText(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<string> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  const timeout = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status} em ${url}`);
     return await res.text();
   } finally {
-    window.clearTimeout(timeout);
+    globalThis.clearTimeout(timeout);
   }
 }
 
@@ -583,4 +583,78 @@ export function resolveStremioSources(
     url: proxyStreamUrl(s.url),
     kind: 'video' as const,
   }));
+}
+
+/**
+ * Encontra, nos itens já carregados, o item de um addon Stremio com o
+ * mesmo título (+ano quando os dois lados o têm). Título normalizado
+ * (minúsculas, sem acentos) — nunca inventa um título: sem casamento
+ * exato, devolve null e quem chamou mostra a mensagem honesta.
+ */
+export function findStremioTitleMatch(
+  items: MediaItem[],
+  name: string,
+  year?: string | number | null
+): MediaItem | null {
+  const wantedSlug = slugifyName(name);
+  if (!wantedSlug) return null;
+  const wantedYear = String(year || '').trim();
+  for (const item of items || []) {
+    if (!item?.addon_id) continue;
+    if (slugifyName(item.name || item.title || '') !== wantedSlug) continue;
+    const itemYear = String(item.year || '').trim();
+    if (wantedYear && itemYear && wantedYear !== itemYear) continue;
+    return item;
+  }
+  return null;
+}
+
+/**
+ * Episódios de uma série Stremio a partir do /meta do addon. Cada
+ * episódio ganha `stremioStreamId` (`<id>:<temporada>:<episódio>`) e
+ * `addonId`: os streams resolvem-se na hora de tocar, como os filmes
+ * Stremio. Sem vídeos no meta, devolve {} — nunca inventa episódios.
+ */
+export async function fetchStremioMetaEpisodes(
+  addonBaseUrl: string,
+  addonId: string,
+  seriesId: string
+): Promise<Record<string, SantsTVEpisode[]>> {
+  const data = (await fetchJson(
+    `${String(addonBaseUrl || '').replace(/\/+$/, '')}/meta/series/${encodeURIComponent(seriesId)}.json`,
+    10000
+  )) as {
+    meta?: {
+      videos?: Array<{ id?: string; season?: number; episode?: number }>;
+    };
+  };
+  const videos = Array.isArray(data?.meta?.videos) ? data.meta.videos : [];
+  const bySeason = new Map<string, SantsTVEpisode[]>();
+  for (const video of videos) {
+    const id = String(video.id || '').trim();
+    const parts = id.split(':');
+    const seasonNum =
+      typeof video.season === 'number'
+        ? video.season
+        : Number.parseInt(parts[1] || '', 10);
+    const epNum =
+      typeof video.episode === 'number'
+        ? video.episode
+        : Number.parseInt(parts[2] || '', 10);
+    if (!id || !Number.isFinite(seasonNum) || !Number.isFinite(epNum)) continue;
+    const season = String(seasonNum);
+    const list = bySeason.get(season) || [];
+    list.push({
+      season,
+      episode: String(epNum),
+      stremioStreamId: id,
+      addonId,
+    });
+    bySeason.set(season, list);
+  }
+  const out: Record<string, SantsTVEpisode[]> = {};
+  for (const [season, eps] of bySeason) {
+    out[season] = eps.sort((a, b) => Number(a.episode) - Number(b.episode));
+  }
+  return out;
 }

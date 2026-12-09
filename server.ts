@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { extractCleanEmbedHlsUrl } from './src/utils/embedtv';
 import {
+  isBlockedPlaceholderUrl,
   rewriteM3U8Playlist,
   validateProxyReferer,
   validateProxyUserAgent,
@@ -150,6 +151,10 @@ async function startServer() {
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
           Accept: '*/*',
           ...(referer ? { Referer: referer } : {}),
+          // Sem isto o dev local devolvia o mp4 inteiro (200) a um
+          // pedido Range do <video>; na Vercel (api/proxy.ts) o Range
+          // já é encaminhado e a resposta é 206.
+          ...(req.headers.range ? { Range: String(req.headers.range) } : {}),
         },
       });
       if (!upstream.ok) {
@@ -159,6 +164,13 @@ async function startServer() {
       // O fetch segue redirecionamentos: reescrever a playlist contra a
       // URL FINAL (upstream.url), não contra a pedida — ver api/proxy.ts.
       const finalUrl = upstream.url || rawUrl;
+      // Placeholder de bloqueio do fornecedor: nunca se transmite o
+      // `bloqueado.mp4` como se fosse o vídeo — 502, para o player
+      // passar à próxima fonte (ou mostrar o cartão de erro).
+      if (isBlockedPlaceholderUrl(finalUrl) || isBlockedPlaceholderUrl(rawUrl)) {
+        res.status(502).json({ error: 'Fonte bloqueada pelo fornecedor.' });
+        return;
+      }
       const contentType = upstream.headers.get('content-type') || '';
       const isPlaylist =
         /\.m3u8(\?|$)/i.test(finalUrl) ||

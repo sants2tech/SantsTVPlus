@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {
   buildProxyUrl,
   extractProxiedUrl,
+  isBlockedPlaceholderUrl,
   isHttpUrl,
   isProxyUrl,
   needsProxy,
   needsProxyForSource,
+  probeProxyBlocked,
   proxySourceUrl,
   proxyStreamUrl,
   rewriteM3U8Playlist,
@@ -157,4 +159,77 @@ test('rewritePlaylistLine preserva diretivas sem URI', () => {
     rewritePlaylistLine('#EXTINF:10,', 'http://a.test/l.m3u8'),
     '#EXTINF:10,'
   );
+});
+
+test('isBlockedPlaceholderUrl deteta bloqueado.mp4 direto, via proxy e com query', () => {
+  assert.equal(
+    isBlockedPlaceholderUrl('https://blue-dawn-7934.oo44yryo0fjv.workers.dev/bloqueado.mp4'),
+    true
+  );
+  assert.equal(
+    isBlockedPlaceholderUrl('https://outro.test/x/bloqueado.mp4?token=abc'),
+    true
+  );
+  assert.equal(isBlockedPlaceholderUrl('https://outro.test/BLOQUEADO.MP4'), true);
+  assert.equal(
+    isBlockedPlaceholderUrl(
+      '/api/proxy?url=https%3A%2F%2Foutro.test%2Fbloqueado.mp4'
+    ),
+    true
+  );
+  assert.equal(isBlockedPlaceholderUrl('https://cdn.test/filme.mp4'), false);
+  assert.equal(isBlockedPlaceholderUrl('https://cdn.test/bloqueado.mp4.outro'), false);
+  assert.equal(isBlockedPlaceholderUrl('https://cdn.test/lista.m3u8'), false);
+  assert.equal(isBlockedPlaceholderUrl(''), false);
+  assert.equal(isBlockedPlaceholderUrl(null), false);
+});
+
+test('isBlockedPlaceholderUrl: qualquer caminho no host do fornecedor é bloqueio (engodo /t/ para UAs de navegador)', () => {
+  // Ficheiro gigante de engodo servido a UAs de navegador — nunca o filme.
+  assert.equal(
+    isBlockedPlaceholderUrl(
+      'https://blue-dawn-7934.oo44yryo0fjv.workers.dev/t/1796847538.9b71cdbe/u/Teste-Completo.24Horas-U8Up/e1.abc123'
+    ),
+    true
+  );
+  assert.equal(
+    isBlockedPlaceholderUrl('https://blue-dawn-7934.oo44yryo0fjv.workers.dev/t/123'),
+    true
+  );
+  // Outro host workers.dev qualquer NÃO é bloqueio (só o do fornecedor).
+  assert.equal(
+    isBlockedPlaceholderUrl('https://outro-qualquer.workers.dev/t/123/filme.mp4'),
+    false
+  );
+  assert.equal(
+    isBlockedPlaceholderUrl('https://outro-qualquer.workers.dev/bloqueado.mp4'),
+    true
+  );
+});
+
+test('probeProxyBlocked: 502 de bloqueio => true; resto => false (fail-open)', async () => {
+  const originalFetch = globalThis.fetch;
+  const stub = (status: number, body: unknown) => {
+    (globalThis as any).fetch = async () => ({
+      status,
+      json: async () => body,
+    });
+  };
+  try {
+    stub(502, { error: 'Fonte bloqueada pelo fornecedor.' });
+    assert.equal(await probeProxyBlocked('/api/proxy?url=http%3A%2F%2Fa.test%2F1.mp4'), true);
+
+    stub(502, { error: 'Fonte respondeu HTTP 403.' });
+    assert.equal(await probeProxyBlocked('/api/proxy?url=http%3A%2F%2Fa.test%2F1.mp4'), false);
+
+    stub(206, null);
+    assert.equal(await probeProxyBlocked('/api/proxy?url=http%3A%2F%2Fa.test%2F1.mp4'), false);
+
+    (globalThis as any).fetch = async () => {
+      throw new Error('rede em baixo');
+    };
+    assert.equal(await probeProxyBlocked('/api/proxy?url=http%3A%2F%2Fa.test%2F1.mp4'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

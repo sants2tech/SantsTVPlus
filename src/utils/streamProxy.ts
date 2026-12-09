@@ -119,6 +119,59 @@ export function extractProxiedUrl(raw: string | null | undefined): string | null
 }
 
 /**
+ * Verdadeiro quando a URL aponta para o placeholder de "bloqueado" do
+ * fornecedor de VOD: os mp4 http da lista redirecionam todos para o
+ * host workers.dev do fornecedor. A UAs não-navegador ele serve o
+ * ficheiro `bloqueado.mp4` (~99 KB); a UAs de navegador (a do proxy e
+ * a do <video>) serve um ficheiro gigante de engodo em
+ * `/t/<token>/u/Teste-Completo.24Horas-U8Up/...` — tamanho diferente
+ * a cada pedido, sem moov útil, nunca o filme pedido. Por isso, nesse
+ * host QUALQUER caminho é bloqueio; fora dele, só `/bloqueado.mp4`.
+ * Uma URL do proxy é testada pela URL original dentro dela.
+ */
+const BLOCKED_PLACEHOLDER_HOST = 'blue-dawn-7934.oo44yryo0fjv.workers.dev';
+
+export function isBlockedPlaceholderUrl(rawUrl: string | null | undefined): boolean {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return false;
+  const target = extractProxiedUrl(raw) || raw;
+  try {
+    const parsed = new URL(target);
+    if (parsed.hostname.toLowerCase() === BLOCKED_PLACEHOLDER_HOST) return true;
+    return /(^|\/)bloqueado\.mp4$/i.test(parsed.pathname);
+  } catch {
+    return /(^|\/)bloqueado\.mp4(\?|$)/i.test(target);
+  }
+}
+
+/**
+ * Despista o placeholder sem tocar no vídeo: pede 1 byte ao proxy
+ * (Range bytes=0-0). O proxy deteta o `bloqueado.mp4` na URL final e
+ * responde 502 com erro de bloqueio — nesse caso devolve true. Qualquer
+ * outro resultado (206, outro 502, timeout, erro de rede) devolve false:
+ * fail-open, o vídeo toca normalmente e o erro normal decide.
+ */
+export async function probeProxyBlocked(playUrl: string, timeoutMs = 8000): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
+  timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(playUrl, {
+      headers: { Range: 'bytes=0-0' },
+      signal: controller.signal,
+    });
+    if (res.status !== 502) return false;
+    const data: unknown = await res.json().catch(() => null);
+    const msg = String((data as { error?: unknown } | null)?.error || '');
+    return /bloquead/i.test(msg);
+  } catch {
+    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
  * Constrói a URL do proxy para uma URL de origem. `base` é a origem do
  * site. `headers` (opcional) viaja como `ref`/`ua` na query — só valores
  * validados; inválidos são descartados.

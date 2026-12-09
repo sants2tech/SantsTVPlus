@@ -214,6 +214,157 @@ test('proxy passa segmento (não-playlist) sem reescrever', async () => {
   }
 });
 
+test('proxy responde 502 quando o mp4 final é o placeholder bloqueado.mp4', async () => {
+  const originalFetch = globalThis.fetch;
+  (globalThis as any).fetch = async () => ({
+    ok: true,
+    status: 200,
+    // O upstream redirecionou o mp4 da lista para o placeholder.
+    url: 'https://blue-dawn-7934.oo44yryo0fjv.workers.dev/bloqueado.mp4',
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-type' ? 'video/mp4' : null,
+    },
+    text: async () => '',
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0, 0, 0, 1]));
+        controller.close();
+      },
+    }),
+  });
+  try {
+    const { res, calls } = mockRes();
+    await handler(
+      {
+        method: 'GET',
+        query: { url: 'http://encontreaquix.org:80/movie/x/y/123.mp4' },
+        headers: {},
+      },
+      res
+    );
+    // 502 em JSON, sem transmitir um único byte do placeholder.
+    assert.equal(calls.status, 502);
+    assert.match(String((calls.body as { error?: string })?.error || ''), /bloqueada/i);
+    assert.equal(calls.chunks.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('proxy responde 502 quando o mp4 final é o engodo /t/ no host do fornecedor (UA de navegador)', async () => {
+  const originalFetch = globalThis.fetch;
+  (globalThis as any).fetch = async () => ({
+    ok: true,
+    status: 200,
+    // A UAs de navegador o fornecedor serve o ficheiro gigante de
+    // engodo em vez de bloqueado.mp4 — mesmo host, outro caminho.
+    url: 'https://blue-dawn-7934.oo44yryo0fjv.workers.dev/t/1796847538.abc/u/Teste-Completo.24Horas-U8Up/e1.xyz',
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-type' ? 'video/mp4' : null,
+    },
+    text: async () => '',
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0, 0, 0, 1]));
+        controller.close();
+      },
+    }),
+  });
+  try {
+    const { res, calls } = mockRes();
+    await handler(
+      {
+        method: 'GET',
+        query: { url: 'http://encontreaquix.org:80/movie/x/y/123.mp4' },
+        headers: {},
+      },
+      res
+    );
+    assert.equal(calls.status, 502);
+    assert.match(String((calls.body as { error?: string })?.error || ''), /bloqueada/i);
+    assert.equal(calls.chunks.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('proxy responde 502 quando a própria URL pedida já é bloqueado.mp4', async () => {
+  const originalFetch = globalThis.fetch;
+  (globalThis as any).fetch = async () => ({
+    ok: true,
+    status: 200,
+    url: 'https://outro.test/bloqueado.mp4',
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-type' ? 'video/mp4' : null,
+    },
+    text: async () => '',
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0]));
+        controller.close();
+      },
+    }),
+  });
+  try {
+    const { res, calls } = mockRes();
+    await handler(
+      {
+        method: 'GET',
+        query: { url: 'https://outro.test/bloqueado.mp4' },
+        headers: {},
+      },
+      res
+    );
+    assert.equal(calls.status, 502);
+    assert.match(String((calls.body as { error?: string })?.error || ''), /bloqueada/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('proxy transmite mp4 normal (não bloqueado) até ao fim', async () => {
+  const originalFetch = globalThis.fetch;
+  (globalThis as any).fetch = async () => ({
+    ok: true,
+    status: 200,
+    url: 'https://cdn.test/filme.mp4',
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-type'
+          ? 'video/mp4'
+          : name.toLowerCase() === 'content-length'
+            ? '3'
+            : null,
+    },
+    text: async () => '',
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.close();
+      },
+    }),
+  });
+  try {
+    const { res, calls } = mockRes();
+    await handler(
+      {
+        method: 'GET',
+        query: { url: 'https://cdn.test/filme.mp4' },
+        headers: {},
+      },
+      res
+    );
+    assert.equal(calls.status, 200);
+    assert.deepEqual(Buffer.concat(calls.chunks), Buffer.from([1, 2, 3]));
+    assert.equal(calls.ended, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('proxy transmite mp4 com Range (206 + Content-Range) sem carregar tudo', async () => {
   const originalFetch = globalThis.fetch;
   (globalThis as any).fetch = async () => ({

@@ -64,7 +64,13 @@ import {
 import type { Category, EPGProgram, EPGResult, MediaItem, MediaKind, StreamSource } from '../types/media';
 import { elapsedProgramPercent, formatEPGTime, getCurrentAndNextEPG, programTitleText } from '../utils/epg';
 import { itemId, itemImg, itemName } from '../utils/catalog';
-import { extractProxiedUrl, proxySourceUrl } from '../utils/streamProxy';
+import {
+  extractProxiedUrl,
+  isBlockedPlaceholderUrl,
+  isProxyUrl,
+  probeProxyBlocked,
+  proxySourceUrl,
+} from '../utils/streamProxy';
 import { serverKeyForSource } from '../utils/servers';
 import { MediaImage } from './MediaImage';
 import { LiveTVGuide } from './LiveTVGuide';
@@ -109,6 +115,8 @@ export interface PlayerModalProps {
   episodeSources?: StreamSource[];
   /** O título tinha fontes, mas todas caíram no filtro de servidores. */
   blockedByServerFilter?: boolean;
+  /** O App já tentou o fallback Stremio por título e não encontrou nada. */
+  stremioFallbackTried?: boolean;
   /** Lista visível de canais (para zapping e para a grade única). */
   channels?: MediaItem[];
   categories?: Category[];
@@ -137,6 +145,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   epg,
   episodeSources,
   blockedByServerFilter,
+  stremioFallbackTried,
   channels,
   categories,
   epgMap,
@@ -159,6 +168,10 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   const [isStalled, setIsStalled] = useState(false);
   const [resolvingEmbed, setResolvingEmbed] = useState(false);
   const [status, setStatus] = useState('A ligar…');
+  // Fontes saltadas por serem o placeholder de bloqueio, nesta abertura
+  // (ver preflight em loadSource): serve para saber se TODAS as fontes
+  // do título foram bloqueadas pelo fornecedor.
+  const [blockedSkippedCount, setBlockedSkippedCount] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
@@ -201,10 +214,19 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   progressRef.current = onProgress;
 
   const isLive = view === 'canais';
+  const rawSources = episodeSources?.length ? episodeSources : sources;
+  // Fontes que já apontam para o placeholder de bloqueio nunca chegam
+  // a ser tentadas: não há vídeo nenhum nelas, só o clip de bloqueio.
   const effectiveSources = useMemo(
-    () => (episodeSources?.length ? episodeSources : sources),
-    [episodeSources, sources]
+    () => rawSources.filter((s) => !isBlockedPlaceholderUrl(s.url)),
+    [rawSources]
   );
+  // Todas as fontes do título foram bloqueadas pelo fornecedor: as que
+  // já vinham como placeholder + as saltadas pelo preflight.
+  const allBlocked =
+    rawSources.length > 0 &&
+    rawSources.length - effectiveSources.length + blockedSkippedCount >=
+      rawSources.length;
   const currentSource = effectiveSources[sourceIndex] || effectiveSources[0];
   const title = itemName(item);
   const { current: currentProgram, next: nextProgram } = getCurrentAndNextEPG(epg);
@@ -477,6 +499,31 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       const hlsCandidate = extractProxiedUrl(playUrl) || playUrl;
       const isHls =
         /\.m3u8(\?|$)/i.test(hlsCandidate) || /\.m3u8(\?|$)/i.test(source.url);
+      // mp4 por proxy: despistar o placeholder "bloqueado" ANTES de o
+      // <video> o tocar como se fosse o filme (é um mp4 válido de ~99 KB).
+      // O proxy responde 502 com erro de bloqueio; nesse caso salta-se a
+      // fonte sem gastar a repetição de 3 s. Fail-open: qualquer outro
+      // resultado (206, outro 502, timeout) toca normalmente e o erro
+      // normal decide — o preflight nunca pode bloquear um vídeo bom.
+      if (!isHls && isProxyUrl(playUrl)) {
+        let blocked = false;
+        try {
+          blocked = await probeProxyBlocked(playUrl);
+        } catch {
+          blocked = false;
+        }
+        if (blocked) {
+          setBlockedSkippedCount((c) => c + 1);
+          if (index + 1 < effectiveSources.length) {
+            setStatus('Fonte bloqueada pelo fornecedor.');
+            setIsStalled(true);
+          } else {
+            setIsStalled(true);
+            setStatus('As fontes deste título estão bloqueadas pelo fornecedor.');
+          }
+          return;
+        }
+      }
       try {
         if (isHls && Hls.isSupported()) {
           const hls = new Hls({ maxBufferLength: 30 });
@@ -584,12 +631,15 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   // quando o item muda; o player NÃO é desmontado). Sem nenhuma fonte,
   // mostra logo o cartão de erro em vez de ficar preto.
   useEffect(() => {
+    setBlockedSkippedCount(0);
     if (!effectiveSources.length) {
       setIsStalled(true);
       setStatus(
         blockedByServerFilter
           ? 'Nenhum servidor ativo para este título. Ative um servidor em Configurações › Servidores.'
-          : 'Nenhuma fonte disponível para este conteúdo.'
+          : allBlocked
+            ? 'As fontes deste título estão bloqueadas pelo fornecedor.'
+            : 'Nenhuma fonte disponível para este conteúdo.'
       );
       return;
     }
@@ -621,6 +671,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   // --- Ações do player -------------------------------------------------------
   const retry = useCallback(() => {
     clearFailureTimers();
+    setBlockedSkippedCount(0);
     // Repetição manual: a fonte ganha uma nova tentativa + repetição.
     attemptRef.current = { index: sourceIndex, attempt: 0, retried: false };
     setIsStalled(false);
@@ -1207,7 +1258,14 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             {isLive ? 'Este canal não iniciou a transmissão' : 'Este título não iniciou a reprodução'}
           </div>
           <p className="text-sm text-[#8E9BB8] max-w-md">
-            {blockedByServerFilter ? (
+            {allBlocked ? (
+              <>
+                {title} — todas as fontes deste título foram bloqueadas pelo fornecedor dos vídeos.
+                {stremioFallbackTried
+                  ? ' Os addons Stremio ativos também não têm este título.'
+                  : ' Adicione um addon Stremio em Configurações › Fonte da lista para tentar por aí.'}
+              </>
+            ) : blockedByServerFilter ? (
               <>
                 {title} — todas as fontes deste título estão em servidores desligados. Ative um
                 servidor em Configurações › Servidores para voltar a tocar.
