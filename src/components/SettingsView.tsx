@@ -8,6 +8,7 @@ import {
   LogIn,
   LogOut,
   RefreshCw,
+  Server,
   Shield,
   Unlock,
   User as UserIcon,
@@ -16,6 +17,7 @@ import type { CatalogMap, Category, MediaItem, MediaKind } from '../types/media'
 import { injectBridgeMetaIntoHtml } from '../utils/authBridge';
 import { categoryKey, isCategoryBlocked, itemBlockKey, itemId, itemName } from '../utils/catalog';
 import { simplifyCategoryLabel } from '../utils/iptvFallback';
+import type { ServerInfo } from '../utils/servers';
 
 interface SettingsViewProps {
   catalogs: CatalogMap;
@@ -37,6 +39,12 @@ interface SettingsViewProps {
   onToggleAutoOpenLastChannel: (enabled: boolean) => void;
   onReloadAll: () => void;
   onOpenAddons: () => void;
+  servers: ServerInfo[];
+  disabledServers: ReadonlySet<string>;
+  onToggleServer: (key: string) => void;
+  onEnableAllServers: () => void;
+  onDisableAllServers: () => void;
+  onEnableOnlyServer: (key: string) => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -59,6 +67,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleAutoOpenLastChannel,
   onReloadAll,
   onOpenAddons,
+  servers,
+  disabledServers,
+  onToggleServer,
+  onEnableAllServers,
+  onDisableAllServers,
+  onEnableOnlyServer,
 }) => {
   const [parentalUnlocked, setParentalUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
@@ -271,6 +285,97 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Atualizar</span>
             </button>
+          </div>
+
+          {/* Servidores */}
+          <div className="p-5 rounded-2xl bg-[#11182A] border border-white/[0.08]">
+            <div className="flex items-center gap-2.5 mb-1">
+              <Server className="w-5 h-5 text-[#16D9C0]" />
+              <h2 className="font-display text-base font-bold text-white">
+                Servidores ({servers.length})
+              </h2>
+            </div>
+            <p className="text-xs text-[#8E9BB8] mb-4">
+              Escolha de quais servidores o app pode tocar — um por um, todos ou só uma
+              parte. Só as fontes dos servidores ativos são usadas, em canais, filmes e
+              episódios de séries. Um servidor novo do catálogo entra sempre ativo.
+            </p>
+
+            {servers.length === 0 ? (
+              <p className="text-xs text-[#8E9BB8]">
+                Nenhum servidor carregado ainda. Carregue o catálogo primeiro.
+              </p>
+            ) : (
+              <>
+                {disabledServers.size >= servers.length && (
+                  <div className="mb-3 px-3.5 py-2.5 rounded-xl text-xs font-medium border bg-amber-500/15 border-amber-500/40 text-amber-200">
+                    Todos os servidores estão desligados — nada vai tocar até ativar pelo
+                    menos um.
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2 mb-3">
+                  <button
+                    type="button"
+                    onClick={onEnableAllServers}
+                    className="px-3.5 py-2 rounded-xl bg-[#286BFF] hover:bg-[#3A7BFF] text-white text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Usar todos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDisableAllServers}
+                    className="px-3.5 py-2 rounded-xl bg-[#17213B] hover:bg-[#212F54] text-white text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Usar nenhum
+                  </button>
+                </div>
+                <div className="max-h-64 overflow-y-auto sants-scroll divide-y divide-white/[0.06] pr-1">
+                  {servers.map((server) => {
+                    const enabled = !disabledServers.has(server.key);
+                    return (
+                      <div key={server.key} className="flex items-center justify-between gap-3 py-2.5">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate">
+                            {server.key}
+                          </div>
+                          <div className="text-[11px] text-[#8E9BB8] truncate">
+                            {server.host} · {server.channels}{' '}
+                            {server.channels === 1 ? 'canal' : 'canais'} · {server.sources}{' '}
+                            {server.sources === 1 ? 'fonte' : 'fontes'} ·{' '}
+                            {enabled ? 'Ativo' : 'Desligado'}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onEnableOnlyServer(server.key)}
+                            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[#C8D2EA] text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Só este
+                          </button>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={`Servidor ${server.key}`}
+                            onClick={() => onToggleServer(server.key)}
+                            className={`w-12 h-7 rounded-full transition-colors p-1 shrink-0 cursor-pointer ${
+                              enabled ? 'bg-[#286BFF]' : 'bg-white/15'
+                            }`}
+                          >
+                            <span
+                              className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                                enabled ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
 
           {/* Standalone Export */}

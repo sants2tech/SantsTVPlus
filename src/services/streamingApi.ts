@@ -50,6 +50,7 @@ import {
   slugifyName,
 } from '../utils/santstvParser';
 import { proxySourceUrl, proxyStreamUrl } from '../utils/streamProxy';
+import { filterSourcesByServers } from '../utils/servers';
 
 const FETCH_TIMEOUT_MS = 12000;
 
@@ -514,8 +515,18 @@ export async function loadSantsTVCatalogs(
  * Fontes ordenadas para o player; URLs http são reescritas para
  * /api/proxy — e fontes https protegidas (com referer/agente) também,
  * com os cabeçalhos da fonte (proxySourceUrl).
+ *
+ * `disabledServers` (opcional) é o ÚNICO ponto onde a escolha de
+ * servidores de Configurações › Servidores é aplicada: só as fontes
+ * dos servidores ativos chegam ao player (canais, filmes e séries;
+ * o MiniLivePlayer usa esta mesma função). Fontes de embed e fontes
+ * sem servidor atribuível não são filtradas. Sem o parâmetro, nada é
+ * filtrado (comportamento anterior).
  */
-export function resolveItemSources(item: MediaItem | null | undefined): StreamSource[] {
+export function resolveItemSources(
+  item: MediaItem | null | undefined,
+  disabledServers?: ReadonlySet<string>
+): StreamSource[] {
   if (!item) return [];
   let sources: StreamSource[] = [];
   if (Array.isArray(item.santstv_sources) && item.santstv_sources.length) {
@@ -530,6 +541,7 @@ export function resolveItemSources(item: MediaItem | null | undefined): StreamSo
   if (!sources.length && item.stream_url) {
     sources = [{ url: item.stream_url, kind: 'video', label: 'Fonte 1' }];
   }
+  sources = filterSourcesByServers(sources, disabledServers);
   return sources.map((s) => ({
     ...s,
     url: proxySourceUrl(s),

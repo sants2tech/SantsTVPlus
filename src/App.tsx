@@ -102,6 +102,13 @@ import {
 import { normalizeChannelName } from './utils/epg';
 import { isBackKey, isEditableElement } from './utils/spatialNav';
 import { resolveInitialBridgeQuery } from './utils/authBridge';
+import {
+  deriveServers,
+  filterSourcesByServers,
+  loadDisabledServers,
+  saveDisabledServers,
+  type ServerInfo,
+} from './utils/servers';
 
 const EMPTY_CATALOGS: CatalogMap = {
   canais: { categories: [], items: [], loaded: false, error: null },
@@ -115,6 +122,8 @@ interface PlayingState {
   view: MediaKind;
   sources: StreamSource[];
   episodeSources?: StreamSource[];
+  /** O título tinha fontes, mas todas caíram no filtro de servidores. */
+  blockedByServerFilter?: boolean;
 }
 
 interface DetailState {
@@ -145,6 +154,35 @@ export default function App(): React.ReactElement {
   const [listSources, setListSources] = useState<ListSourcesConfig>(() => loadListSources(null));
   const [stremioAddons, setStremioAddons] = useState<StremioAddonConfig[]>(() => loadStremioAddons(null));
   const [kodiAddons, setKodiAddons] = useState<KodiAddonConfig[]>(() => loadKodiAddons(null));
+
+  // --- Escolha de servidores (Configurações › Servidores) -------------------
+  // Guarda-se só o conjunto dos DESLIGADOS: sem nada guardado tudo está
+  // ligado, e um servidor novo de um catálogo futuro fica ligado por omissão.
+  const [disabledServers, setDisabledServers] = useState<Set<string>>(() => loadDisabledServers());
+  const servers: ServerInfo[] = useMemo(
+    () => deriveServers([...catalogs.canais.items, ...catalogs.filmes.items, ...catalogs.series.items]),
+    [catalogs]
+  );
+  useEffect(() => {
+    saveDisabledServers(disabledServers);
+  }, [disabledServers]);
+  const toggleServer = useCallback((key: string) => {
+    setDisabledServers((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+  const enableAllServers = useCallback(() => setDisabledServers(new Set()), []);
+  const disableAllServers = useCallback(
+    () => setDisabledServers(new Set(servers.map((s) => s.key))),
+    [servers]
+  );
+  const enableOnlyServer = useCallback(
+    (key: string) => setDisabledServers(new Set(servers.map((s) => s.key).filter((k) => k !== key))),
+    [servers]
+  );
 
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavorites(null).ids);
   const [favoriteItems, setFavoriteItems] = useState<MediaItem[]>(() => loadFavorites(null).items);
@@ -476,9 +514,14 @@ export default function App(): React.ReactElement {
     async (item: MediaItem, view: MediaKind, episode?: SantsTVEpisode) => {
       let sources: StreamSource[] = [];
       let episodeSources: StreamSource[] | undefined;
+      let blockedByServerFilter = false;
       if (episode?.sources?.length) {
-        episodeSources = episode.sources.map((s) => ({ ...s, url: s.url }));
+        // Episódios de séries: as fontes chegam cruas (sem passar por
+        // resolveItemSources) — o filtro de servidores aplica-se aqui.
+        const rawEpisodeSources = episode.sources.map((s) => ({ ...s, url: s.url }));
+        episodeSources = filterSourcesByServers(rawEpisodeSources, disabledServers);
         sources = episodeSources;
+        blockedByServerFilter = rawEpisodeSources.length > 0 && episodeSources.length === 0;
       } else if (item.addon_id) {
         // Stream Stremio: /stream/{type}/{id}.json do addon.
         const addon = stremioAddons.find((a) => a.id === item.addon_id && a.enabled);
@@ -495,12 +538,17 @@ export default function App(): React.ReactElement {
           }
         }
       } else {
-        sources = resolveItemSources(item);
+        // Canais/filmes/séries do catálogo: o filtro de servidores vive
+        // dentro de resolveItemSources (um só lugar; o MiniLivePlayer
+        // usa a mesma função e também fica filtrado).
+        const unfiltered = resolveItemSources(item);
+        sources = resolveItemSources(item, disabledServers);
+        blockedByServerFilter = unfiltered.length > 0 && sources.length === 0;
       }
       setDetail(null);
       setGuideChannel(view === 'canais' ? item : guideChannel);
       setActiveChannelId(view === 'canais' ? itemId(item) : activeChannelId);
-      setPlaying({ item, view, sources, episodeSources });
+      setPlaying({ item, view, sources, episodeSources, blockedByServerFilter });
       recordHistory(item, view, 0, 0);
       if (view === 'canais') {
         const entry: RecentChannel = { id: itemId(item), name: itemName(item), at: Date.now() };
@@ -516,7 +564,7 @@ export default function App(): React.ReactElement {
         setLastLiveChannel({ id: entry.id, name: entry.name });
       }
     },
-    [stremioAddons, guideChannel, activeChannelId, recordHistory]
+    [stremioAddons, guideChannel, activeChannelId, recordHistory, disabledServers]
   );
 
   const playLastChannel = useCallback(() => {
@@ -1035,6 +1083,12 @@ export default function App(): React.ReactElement {
             }}
             onReloadAll={() => void reloadCatalogs()}
             onOpenAddons={() => selectView('addons')}
+            servers={servers}
+            disabledServers={disabledServers}
+            onToggleServer={toggleServer}
+            onEnableAllServers={enableAllServers}
+            onDisableAllServers={disableAllServers}
+            onEnableOnlyServer={enableOnlyServer}
           />
         )}
       </main>
@@ -1044,7 +1098,7 @@ export default function App(): React.ReactElement {
       {guideChannel && !playing && (
         <MiniLivePlayer
           channel={guideChannel}
-          playUrl={resolveItemSources(guideChannel)[0]?.url}
+          playUrl={resolveItemSources(guideChannel, disabledServers)[0]?.url}
           onExpand={() => void playItem(guideChannel, 'canais')}
           onClose={() => setGuideChannel(null)}
         />
@@ -1072,6 +1126,7 @@ export default function App(): React.ReactElement {
           view={playing.view}
           sources={playing.sources}
           episodeSources={playing.episodeSources}
+          blockedByServerFilter={playing.blockedByServerFilter}
           epg={
             playing.view === 'canais'
               ? epgByChannelId[itemId(playing.item)] || null

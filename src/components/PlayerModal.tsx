@@ -65,6 +65,7 @@ import type { Category, EPGProgram, EPGResult, MediaItem, MediaKind, StreamSourc
 import { elapsedProgramPercent, formatEPGTime, getCurrentAndNextEPG, programTitleText } from '../utils/epg';
 import { itemId, itemImg, itemName } from '../utils/catalog';
 import { extractProxiedUrl, proxySourceUrl } from '../utils/streamProxy';
+import { serverKeyForSource } from '../utils/servers';
 import { MediaImage } from './MediaImage';
 import { LiveTVGuide } from './LiveTVGuide';
 
@@ -106,6 +107,8 @@ export interface PlayerModalProps {
   epg?: EPGResult | null;
   /** Episódio selecionado (séries): o player toca a sua primeira fonte. */
   episodeSources?: StreamSource[];
+  /** O título tinha fontes, mas todas caíram no filtro de servidores. */
+  blockedByServerFilter?: boolean;
   /** Lista visível de canais (para zapping e para a grade única). */
   channels?: MediaItem[];
   categories?: Category[];
@@ -133,6 +136,7 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   sources,
   epg,
   episodeSources,
+  blockedByServerFilter,
   channels,
   categories,
   epgMap,
@@ -582,7 +586,11 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
   useEffect(() => {
     if (!effectiveSources.length) {
       setIsStalled(true);
-      setStatus('Nenhuma fonte disponível para este conteúdo.');
+      setStatus(
+        blockedByServerFilter
+          ? 'Nenhum servidor ativo para este título. Ative um servidor em Configurações › Servidores.'
+          : 'Nenhuma fonte disponível para este conteúdo.'
+      );
       return;
     }
     setSourceIndex(0);
@@ -1103,19 +1111,31 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
       {overlay === 'sources' && (
         <div className="absolute bottom-24 right-4 sm:right-6 z-30 w-[260px] bg-[#0B1220]/95 backdrop-blur border border-white/10 rounded-2xl p-2 shadow-[0_16px_40px_rgba(0,0,0,0.6)]">
           <div className="text-xs font-extrabold tracking-widest text-[#16D9C0] px-2 pt-1 pb-2">FONTES</div>
-          {effectiveSources.map((s, idx) => (
-            <button
-              key={`${s.url}-${idx}`}
-              type="button"
-              onClick={() => switchSource(idx)}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm cursor-pointer ${
-                idx === sourceIndex ? 'bg-[#286BFF] text-white font-bold' : 'text-white/85 hover:bg-white/[0.06]'
-              }`}
-            >
-              <span className="truncate">{s.label || `Fonte ${idx + 1}`}</span>
-              <span className="text-xs opacity-70 shrink-0">{s.quality || (s.kind === 'embed' ? 'Embed' : 'Vídeo')}</span>
-            </button>
-          ))}
+          {effectiveSources.map((s, idx) => {
+            const serverName = s.kind === 'embed' ? null : serverKeyForSource(s);
+            return (
+              <button
+                key={`${s.url}-${idx}`}
+                type="button"
+                onClick={() => switchSource(idx)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-sm cursor-pointer ${
+                  idx === sourceIndex ? 'bg-[#286BFF] text-white font-bold' : 'text-white/85 hover:bg-white/[0.06]'
+                }`}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{s.label || `Fonte ${idx + 1}`}</span>
+                  {serverName && (
+                    <span className="block truncate text-[11px] font-normal opacity-60">
+                      Servidor: {serverName}
+                    </span>
+                  )}
+                </span>
+                <span className="text-xs opacity-70 shrink-0">
+                  {s.quality || (s.kind === 'embed' ? 'Embed' : 'Vídeo')}
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -1187,10 +1207,19 @@ export const PlayerModal: React.FC<PlayerModalProps> = ({
             {isLive ? 'Este canal não iniciou a transmissão' : 'Este título não iniciou a reprodução'}
           </div>
           <p className="text-sm text-[#8E9BB8] max-w-md">
-            {title} — a fonte não entregou imagem nem som.
-            {effectiveSources.length <= 1
-              ? ' Este conteúdo só tem 1 fonte cadastrada; não há outra para tentar automaticamente.'
-              : ' Todas as fontes foram tentadas.'}
+            {blockedByServerFilter ? (
+              <>
+                {title} — todas as fontes deste título estão em servidores desligados. Ative um
+                servidor em Configurações › Servidores para voltar a tocar.
+              </>
+            ) : (
+              <>
+                {title} — a fonte não entregou imagem nem som.
+                {effectiveSources.length <= 1
+                  ? ' Este conteúdo só tem 1 fonte cadastrada; não há outra para tentar automaticamente.'
+                  : ' Todas as fontes foram tentadas.'}
+              </>
+            )}
           </p>
           <div className="flex gap-2">
             <button
