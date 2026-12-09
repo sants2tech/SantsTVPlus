@@ -19,6 +19,8 @@ import { extractProxiedUrl } from './streamProxy';
 export const DISABLED_SERVERS_KEY = 'santstv-disabled-servers-v1';
 
 /** Um servidor derivado do catálogo real. */
+export type ServerKind = 'host' | 'stremio' | 'kodi';
+
 export interface ServerInfo {
   /** Chave estável do servidor (domínio amigável, ex.: "lixe.net"). */
   key: string;
@@ -28,6 +30,98 @@ export interface ServerInfo {
   channels: number;
   /** Total de fontes neste servidor. */
   sources: number;
+  /** 'host' = domínio de stream; 'stremio'/'kodi' = addon como servidor. */
+  kind: ServerKind;
+  /** Nome a mostrar no lugar da chave (nome do addon). */
+  label?: string;
+  /** Id do addon quando kind é 'stremio' ou 'kodi'. */
+  addonId?: string;
+}
+
+/** Chave estável de um addon como servidor (ex.: "stremio:cinemeta"). */
+export function addonServerKey(kind: 'stremio' | 'kodi', addonId: string): string {
+  return `${kind}:${addonId}`;
+}
+
+/** Configuração mínima de um addon para aparecer como servidor. */
+export interface AddonServerConfig {
+  kind: 'stremio' | 'kodi';
+  id: string;
+  name: string;
+  /** URL do manifesto (Stremio) ou da lista (Kodi); pode faltar. */
+  url?: string | null;
+}
+
+/**
+ * Uma linha de servidor por addon ativo: os itens Stremio não trazem URL
+ * de stream (os streams resolvem-se por título na hora de tocar), por
+ * isso o addon em si é o servidor — a chave é `stremio:<id>` /
+ * `kodi:<id>` e o interruptor desliga os streams desse addon. Para o
+ * Kodi, os canais da playlist também têm URLs reais e os seus hosts
+ * continuam a aparecer via deriveServers; a linha do addon é o
+ * interruptor do addon inteiro.
+ */
+export function deriveAddonServers(
+  items: Array<MediaItem | null | undefined>,
+  addons: AddonServerConfig[]
+): ServerInfo[] {
+  const list = Array.isArray(items) ? items : [];
+  return (Array.isArray(addons) ? addons : []).map((addon) => {
+    let channels = 0;
+    let sources = 0;
+    const hostCounts = new Map<string, number>();
+    for (const item of list) {
+      if (!item || item.addon_id !== addon.id) continue;
+      channels += 1;
+      if (addon.kind === 'kodi') {
+        const own = videoSourcesOf(item);
+        sources += own.length;
+        for (const s of own) {
+          const host = hostnameForUrl(extractProxiedUrl(s.url) || s.url);
+          if (host) hostCounts.set(host, (hostCounts.get(host) || 0) + 1);
+        }
+      } else {
+        // Stremio: cada título resolve-se num stream na hora de tocar.
+        sources += 1;
+      }
+    }
+    let host = hostnameForUrl(addon.url) || addon.name;
+    if (addon.kind === 'kodi' && !addon.url) {
+      let best = 0;
+      for (const [h, n] of hostCounts) {
+        if (n > best) {
+          best = n;
+          host = h;
+        }
+      }
+    }
+    return {
+      key: addonServerKey(addon.kind, addon.id),
+      host,
+      channels,
+      sources,
+      kind: addon.kind,
+      label: addon.name,
+      addonId: addon.id,
+    };
+  });
+}
+
+/**
+ * Verdadeiro quando o item pertence a um addon desligado como servidor
+ * (chave `stremio:<id>` ou `kodi:<id>` no conjunto dos desligados).
+ * O item não diz de que tipo é o addon, por isso verificam-se as duas
+ * chaves — os ids não se repetem entre os dois tipos na prática.
+ */
+export function isItemBlockedByAddonServer(
+  item: { addon_id?: string | null } | null | undefined,
+  disabledServers: ReadonlySet<string> | null | undefined
+): boolean {
+  if (!item?.addon_id || !disabledServers || disabledServers.size === 0) return false;
+  return (
+    disabledServers.has(addonServerKey('stremio', item.addon_id)) ||
+    disabledServers.has(addonServerKey('kodi', item.addon_id))
+  );
 }
 
 const TWO_PART_SUFFIXES = new Set([
@@ -169,7 +263,7 @@ export function deriveServers(items: Array<MediaItem | null | undefined>): Serve
           host = h;
         }
       }
-      return { key, host, channels: entry.channels, sources: entry.sources };
+      return { key, host, channels: entry.channels, sources: entry.sources, kind: 'host' as const };
     })
     .sort((a, b) => b.channels - a.channels || b.sources - a.sources || a.key.localeCompare(b.key));
 }

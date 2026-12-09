@@ -671,7 +671,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="text-xs text-[#8E9BB8] mb-4">
               Escolha de quais servidores o app pode tocar — um por um, todos ou só uma
               parte. Só as fontes dos servidores ativos são usadas, em canais, filmes e
-              episódios de séries. Um servidor novo do catálogo entra sempre ativo.
+              episódios de séries. Um servidor novo do catálogo entra sempre ativo. Os
+              addons Stremio e Kodi ativos aparecem aqui como servidores quando são a
+              fonte da lista.
             </p>
 
             {servers.length === 0 ? (
@@ -709,13 +711,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <div key={server.key} className="flex items-center justify-between gap-3 py-2.5">
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-white truncate">
-                            {server.key}
+                            {server.kind === 'host' ? server.key : server.label || server.key}
                           </div>
                           <div className="text-[11px] text-[#8E9BB8] truncate">
-                            {server.host} · {server.channels}{' '}
-                            {server.channels === 1 ? 'canal' : 'canais'} · {server.sources}{' '}
-                            {server.sources === 1 ? 'fonte' : 'fontes'} ·{' '}
-                            {enabled ? 'Ativo' : 'Desligado'}
+                            {server.kind === 'host' ? (
+                              <>
+                                {server.host} · {server.channels}{' '}
+                                {server.channels === 1 ? 'canal' : 'canais'} · {server.sources}{' '}
+                                {server.sources === 1 ? 'fonte' : 'fontes'} ·{' '}
+                                {enabled ? 'Ativo' : 'Desligado'}
+                              </>
+                            ) : (
+                              <>
+                                Addon {server.kind === 'stremio' ? 'Stremio' : 'Kodi'} · {server.host} ·{' '}
+                                {server.channels} {server.channels === 1 ? 'item' : 'itens'} ·{' '}
+                                {enabled ? 'Ativo' : 'Desligado'}
+                              </>
+                            )}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -730,7 +742,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             type="button"
                             role="switch"
                             aria-checked={enabled}
-                            aria-label={`Servidor ${server.key}`}
+                            aria-label={`Servidor ${server.kind === 'host' ? server.key : server.label || server.key}`}
                             onClick={() => onToggleServer(server.key)}
                             className={`w-12 h-7 rounded-full transition-colors p-1 shrink-0 cursor-pointer ${
                               enabled ? 'bg-[#286BFF]' : 'bg-white/15'

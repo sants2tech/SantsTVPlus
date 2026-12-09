@@ -50,7 +50,7 @@ import {
   slugifyName,
 } from '../utils/santstvParser';
 import { proxySourceUrl, proxyStreamUrl } from '../utils/streamProxy';
-import { filterSourcesByServers } from '../utils/servers';
+import { filterSourcesByServers, isItemBlockedByAddonServer } from '../utils/servers';
 
 const FETCH_TIMEOUT_MS = 12000;
 
@@ -550,6 +550,10 @@ export function resolveItemSources(
   disabledServers?: ReadonlySet<string>
 ): StreamSource[] {
   if (!item) return [];
+  // Item de addon desligado como servidor (chave `stremio:<id>` ou
+  // `kodi:<id>`): sem fontes — o PlayerModal mostra a mensagem de
+  // servidor desligado em vez de tela preta ou "A ligar…" eterno.
+  if (isItemBlockedByAddonServer(item, disabledServers)) return [];
   let sources: StreamSource[] = [];
   if (Array.isArray(item.santstv_sources) && item.santstv_sources.length) {
     sources = item.santstv_sources.map((s, i) => ({

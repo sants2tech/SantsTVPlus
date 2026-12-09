@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { MediaItem } from '../types/media';
 import {
+  addonServerKey,
+  deriveAddonServers,
+  isItemBlockedByAddonServer,
   deriveServers,
   filterSourcesByServers,
   friendlyServerKey,
@@ -134,4 +137,97 @@ test('load/save dos servidores desligados faz round-trip', () => {
     if (prev === undefined) delete g.localStorage;
     else g.localStorage = prev;
   }
+});
+
+test('deriveAddonServers: addon Stremio é uma linha de servidor', () => {
+  const items: MediaItem[] = [
+    {
+      id: 'stremio:cinemeta:tt0111161',
+      name: 'Um filme',
+      addon_id: 'cinemeta',
+      addon_name: 'Cinemeta',
+      _view: 'filmes',
+      _srcType: 'movie',
+      _srcId: 'tt0111161',
+    },
+    {
+      id: 'stremio:cinemeta:tt0903747',
+      name: 'Uma série',
+      addon_id: 'cinemeta',
+      addon_name: 'Cinemeta',
+      _view: 'series',
+      _srcType: 'series',
+      _srcId: 'tt0903747',
+    },
+  ];
+  const rows = deriveAddonServers(items, [
+    { kind: 'stremio', id: 'cinemeta', name: 'Cinemeta', url: 'https://v3-cinemeta.strem.io' },
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].key, 'stremio:cinemeta');
+  assert.equal(rows[0].kind, 'stremio');
+  assert.equal(rows[0].label, 'Cinemeta');
+  assert.equal(rows[0].host, 'v3-cinemeta.strem.io');
+  assert.equal(rows[0].channels, 2);
+  assert.equal(rows[0].sources, 2);
+});
+
+test('deriveAddonServers: addon Kodi com playlist conta fontes reais e aparece sem itens', () => {
+  const items: MediaItem[] = [
+    {
+      id: 'kodi:plugin.video.x:ch:1',
+      name: 'Canal Kodi',
+      addon_id: 'plugin.video.x',
+      addon_name: 'Kodi X',
+      stream_url: 'https://live.lixe.net/hls/a/index.m3u8',
+      santstv_sources: [
+        { url: 'https://live.lixe.net/hls/a/index.m3u8', kind: 'video' },
+        { url: 'https://hls.redecanaisby.cv:8443/live/b/live.m3u8', kind: 'video' },
+      ],
+      _view: 'canais',
+    },
+  ];
+  const rows = deriveAddonServers(items, [
+    { kind: 'kodi', id: 'plugin.video.x', name: 'Kodi X', url: 'https://exemplo.test/lista.m3u' },
+    { kind: 'kodi', id: 'plugin.video.vazio', name: 'Kodi Vazio', url: null },
+  ]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].key, 'kodi:plugin.video.x');
+  assert.equal(rows[0].kind, 'kodi');
+  assert.equal(rows[0].host, 'exemplo.test');
+  assert.equal(rows[0].channels, 1);
+  assert.equal(rows[0].sources, 2);
+  // Addon sem itens continua listado (0 itens) para se poder ligar/desligar.
+  assert.equal(rows[1].key, 'kodi:plugin.video.vazio');
+  assert.equal(rows[1].channels, 0);
+  assert.equal(rows[1].sources, 0);
+});
+
+test('isItemBlockedByAddonServer: só bloqueia com a chave do addon desligado', () => {
+  const item = { addon_id: 'cinemeta' };
+  assert.equal(isItemBlockedByAddonServer(item, new Set(['stremio:cinemeta'])), true);
+  assert.equal(isItemBlockedByAddonServer(item, new Set(['kodi:cinemeta'])), true);
+  assert.equal(isItemBlockedByAddonServer(item, new Set(['lixe.net'])), false);
+  assert.equal(isItemBlockedByAddonServer(item, new Set()), false);
+  assert.equal(isItemBlockedByAddonServer({ addon_id: undefined }, new Set(['stremio:x'])), false);
+  assert.equal(addonServerKey('stremio', 'cinemeta'), 'stremio:cinemeta');
+  assert.equal(addonServerKey('kodi', 'plugin.video.x'), 'kodi:plugin.video.x');
+});
+
+test('resolveItemSources: item Kodi sem fontes quando o addon está desligado', async () => {
+  const { resolveItemSources } = await import('../services/streamingApi');
+  const item: MediaItem = {
+    id: 'kodi:plugin.video.x:ch:1',
+    name: 'Canal Kodi',
+    addon_id: 'plugin.video.x',
+    addon_name: 'Kodi X',
+    stream_url: 'https://live.lixe.net/hls/a/index.m3u8',
+    santstv_sources: [{ url: 'https://live.lixe.net/hls/a/index.m3u8', kind: 'video' }],
+    _view: 'canais',
+  };
+  assert.equal(resolveItemSources(item).length, 1);
+  assert.equal(resolveItemSources(item, new Set(['lixe.net'])).length, 0);
+  assert.equal(resolveItemSources(item, new Set(['kodi:plugin.video.x'])).length, 0);
+  assert.equal(resolveItemSources(item, new Set(['stremio:plugin.video.x'])).length, 0);
+  assert.equal(resolveItemSources(item, new Set(['kodi:outro'])).length, 1);
 });

@@ -32,6 +32,7 @@ import {
   type AuthBridgePayload,
 } from '../utils/authBridge';
 import { translateFirebaseAuthError } from '../utils/userData';
+import { shouldUseRedirectFirst } from '../utils/authDevice';
 import { SantsLogo } from './SantsLogo';
 
 interface AuthBridgeViewProps {
@@ -223,7 +224,12 @@ export const AuthBridgeView: React.FC<AuthBridgeViewProps> = ({
 
     const provider = buildProvider(providerKind);
 
-    if (forceRedirect && isTopWindow) {
+    // Telemóvel: redirecionamento direto em vez de pop-up — o pop-up
+    // fica com a tela branca em WebViews/PWAs e o login nunca volta.
+    // No PC o pop-up continua como antes.
+    const useRedirect = forceRedirect || shouldUseRedirectFirst();
+
+    if (useRedirect && isTopWindow) {
       try {
         window.sessionStorage.setItem(REDIRECT_PENDING_KEY, providerKind);
       } catch {

@@ -112,6 +112,8 @@ import { normalizeChannelName } from './utils/epg';
 import { isBackKey, isEditableElement } from './utils/spatialNav';
 import { resolveInitialBridgeQuery } from './utils/authBridge';
 import {
+  addonServerKey,
+  deriveAddonServers,
   deriveServers,
   filterSourcesByServers,
   loadDisabledServers,
@@ -178,10 +180,31 @@ export default function App(): React.ReactElement {
   // Guarda-se só o conjunto dos DESLIGADOS: sem nada guardado tudo está
   // ligado, e um servidor novo de um catálogo futuro fica ligado por omissão.
   const [disabledServers, setDisabledServers] = useState<Set<string>>(() => loadDisabledServers());
-  const servers: ServerInfo[] = useMemo(
-    () => deriveServers([...catalogs.canais.items, ...catalogs.filmes.items, ...catalogs.series.items]),
-    [catalogs]
-  );
+  const servers: ServerInfo[] = useMemo(() => {
+    const items = [...catalogs.canais.items, ...catalogs.filmes.items, ...catalogs.series.items];
+    const hostServers = deriveServers(items);
+    // Addons como servidores: os itens Stremio não trazem URL de stream
+    // (resolvem-se por título na hora de tocar), por isso o addon em si
+    // é a linha do servidor; os canais Kodi trazem URLs reais e os seus
+    // hosts já aparecem em hostServers, mas a linha do addon é o
+    // interruptor do addon inteiro. Só entram os addons da fonte ativa.
+    const kind = normalizeListSourceKind(listSources.sourceKind);
+    const addonKinds: Array<'stremio' | 'kodi'> =
+      kind === 'stremio' ? ['stremio'] : kind === 'kodi' ? ['kodi'] : kind === 'saimo' ? ['stremio', 'kodi'] : [];
+    const addonServers = deriveAddonServers(items, [
+      ...(addonKinds.includes('stremio')
+        ? stremioAddons
+            .filter((a) => a.enabled)
+            .map((a) => ({ kind: 'stremio' as const, id: a.id, name: a.name, url: a.baseUrl }))
+        : []),
+      ...(addonKinds.includes('kodi')
+        ? kodiAddons
+            .filter((a) => a.enabled && a.embeddedPlaylist)
+            .map((a) => ({ kind: 'kodi' as const, id: a.id, name: a.name, url: a.playlistUrl || a.sourceUrl }))
+        : []),
+    ]);
+    return [...hostServers, ...addonServers];
+  }, [catalogs, listSources, stremioAddons, kodiAddons]);
   useEffect(() => {
     saveDisabledServers(disabledServers);
   }, [disabledServers]);
@@ -649,16 +672,32 @@ export default function App(): React.ReactElement {
         // Stream Stremio: /stream/{type}/{id}.json do addon.
         const addon = stremioAddons.find((a) => a.id === item.addon_id && a.enabled);
         if (addon) {
-          try {
-            const type = item._srcType === 'series' ? 'series' : 'movie';
-            const data = (await fetchJson(
-              `${addon.baseUrl}/stream/${type}/${item._srcId || itemId(item)}.json`,
-              10000
-            )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean } }> };
-            sources = resolveStremioSources(data.streams || []);
-          } catch {
+          // Addon desligado como servidor: bloqueado sem tentar resolver.
+          if (disabledServers.has(addonServerKey('stremio', item.addon_id))) {
             sources = [];
+            blockedByServerFilter = true;
+          } else {
+            try {
+              const type = item._srcType === 'series' ? 'series' : 'movie';
+              const data = (await fetchJson(
+                `${addon.baseUrl}/stream/${type}/${item._srcId || itemId(item)}.json`,
+                10000
+              )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean } }> };
+              const rawStreams = resolveStremioSources(data.streams || []);
+              sources = filterSourcesByServers(rawStreams, disabledServers);
+              blockedByServerFilter = rawStreams.length > 0 && sources.length === 0;
+            } catch {
+              sources = [];
+            }
           }
+        } else {
+          // Item de playlist Kodi (tem fontes próprias) ou de addon
+          // desconhecido: o filtro de servidores — incluindo o
+          // interruptor do addon (`kodi:<id>`) — vive dentro de
+          // resolveItemSources, no mesmo lugar que os outros itens.
+          const unfiltered = resolveItemSources(item);
+          sources = resolveItemSources(item, disabledServers);
+          blockedByServerFilter = unfiltered.length > 0 && sources.length === 0;
         }
       } else {
         // Canais/filmes/séries do catálogo: o filtro de servidores vive

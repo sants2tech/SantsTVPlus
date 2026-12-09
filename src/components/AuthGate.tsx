@@ -45,6 +45,7 @@ import {
   type AuthBridgePayload,
 } from '../utils/authBridge';
 import { isBackKey, isEditableElement } from '../utils/spatialNav';
+import { shouldUseRedirectFirst } from '../utils/authDevice';
 import {
   translateFirebaseAuthError,
   validateAuthPassword,
@@ -336,6 +337,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setSuccessMsg(null);
     setSocialFallback(null);
     setBusyProvider(providerKind);
+
+    // Telemóvel: redirecionamento direto em vez de pop-up — o pop-up
+    // fica com a tela branca em WebViews/PWAs e o login nunca volta.
+    // No PC o fluxo abaixo (pop-up primeiro) continua como antes.
+    if (shouldUseRedirectFirst()) {
+      await triggerSocialRedirect(providerKind);
+      return;
+    }
 
     const state = createBridgeStateToken();
     const fullTabUrl = buildAuthBridgeUrl(window.location.origin, {
