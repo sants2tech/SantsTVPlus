@@ -54,7 +54,7 @@ import {
   type SantsTVIndice,
 } from '../utils/santstvParser';
 import { nixplayMovieUrl, nixplaySeriesUrl, probeNixplayUrl } from '../utils/nixplay';
-import { proxySourceUrl, proxyStreamUrl } from '../utils/streamProxy';
+import { buildProxyUrl, proxySourceUrl, proxyStreamUrl } from '../utils/streamProxy';
 import { filterSourcesByServers, isItemBlockedByAddonServer } from '../utils/servers';
 
 const FETCH_TIMEOUT_MS = 12000;
@@ -87,6 +87,83 @@ export async function fetchJson(url: string, timeoutMs = FETCH_TIMEOUT_MS): Prom
   return JSON.parse(text);
 }
 
+/**
+ * JSON de um addon Stremio: tenta direto primeiro e, se falhar, repete
+ * pelo proxy do próprio site (/api/proxy). Alguns hosts de addon são
+ * bloqueados por Cloudflare/WAF no acesso direto do navegador (403),
+ * mas respondem pelo proxy do servidor — sem este fallback o addon
+ * nunca carrega. Direto primeiro mantém os addons que já funcionam
+ * rápidos; o proxy só entra quando o direto falha. Se os dois
+ * falharem, o erro do direto é o que sobe (é o erro real do addon).
+ */
+export async function fetchStremioJson(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<unknown> {
+  try {
+    return await fetchJson(url, timeoutMs);
+  } catch (directErr) {
+    try {
+      return await fetchJson(buildProxyUrl(url), timeoutMs);
+    } catch {
+      throw directErr;
+    }
+  }
+}
+
+/** Tipo Stremio do item: 'tv' para canais ao vivo, 'series', senão 'movie'. */
+export function stremioTypeForItem(item: { _srcType?: string | null }): 'movie' | 'series' | 'tv' {
+  if (item._srcType === 'series') return 'series';
+  if (item._srcType === 'tv') return 'tv';
+  return 'movie';
+}
+
+/** URL /stream/{type}/{id}.json de um item Stremio (ids com ':' vão crus, como no Stremio). */
+export function stremioStreamUrl(
+  baseUrl: string,
+  type: 'movie' | 'series' | 'tv',
+  id: string
+): string {
+  return `${String(baseUrl || '').replace(/\/+$/, '')}/stream/${type}/${id}.json`;
+}
+
+/**
+ * Um meta de catálogo Stremio → MediaItem. Catálogos `tv` viram canais
+ * ao vivo (`_view: 'canais'`, `_srcType: 'tv'`), com categoria própria
+ * do catálogo (para a guia filtrar por "Fenix TV", "Eventos Ao Vivo",
+ * ...); `movie`/`series` mantêm o comportamento de sempre. Sem id ou
+ * nome, devolve null.
+ */
+export function mapStremioCatalogMetaToItem(
+  addon: { id: string; name: string },
+  cat: { type: string; id: string; name?: string },
+  meta: Record<string, unknown>
+): import('../types/media').MediaItem | null {
+  const id = String(meta.id || '');
+  const name = String(meta.name || '');
+  if (!id || !name) return null;
+  const poster = typeof meta.poster === 'string' ? meta.poster : '';
+  const isTv = cat.type === 'tv';
+  return {
+    id: `stremio:${addon.id}:${id}`,
+    stream_id: `stremio:${addon.id}:${id}`,
+    name,
+    cover: poster,
+    stream_icon: poster,
+    year: typeof meta.year === 'number' ? String(meta.year) : undefined,
+    genre: Array.isArray(meta.genres) ? (meta.genres as string[]).join(', ') : undefined,
+    description: typeof meta.description === 'string' ? meta.description : undefined,
+    addon_id: addon.id,
+    addon_name: addon.name,
+    _view: cat.type === 'movie' ? 'filmes' : cat.type === 'series' ? 'series' : 'canais',
+    _srcType: cat.type === 'movie' ? 'movie' : cat.type === 'series' ? 'series' : 'tv',
+    _srcId: id,
+    ...(isTv
+      ? {
+          category_id: `stremio:${addon.id}:${cat.id}`,
+          category_name: cat.name || addon.name,
+        }
+      : {}),
+  };
+}
+
 /** Primeiro URL da lista que responde 200; devolve null se nenhum responder. */
 async function firstOk(candidates: string[]): Promise<{ url: string; text: string } | null> {
   for (const url of candidates) {
@@ -108,7 +185,7 @@ export async function validateAndFetchStremioAddon(
   rawUrl: string
 ): Promise<StremioAddonConfig> {
   const { manifestUrl } = normalizeStremioManifestUrl(rawUrl);
-  const data = await fetchJson(manifestUrl);
+  const data = await fetchStremioJson(manifestUrl);
   const parsed = parseStremioManifest(data, manifestUrl);
   return { ...parsed, enabled: true, addedAt: Date.now() };
 }
@@ -881,7 +958,7 @@ export async function fetchStremioMetaEpisodes(
   addonId: string,
   seriesId: string
 ): Promise<Record<string, SantsTVEpisode[]>> {
-  const data = (await fetchJson(
+  const data = (await fetchStremioJson(
     `${String(addonBaseUrl || '').replace(/\/+$/, '')}/meta/series/${encodeURIComponent(seriesId)}.json`,
     10000
   )) as {

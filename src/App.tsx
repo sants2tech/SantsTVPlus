@@ -78,16 +78,19 @@ import {
 import {
   emptyLoadedCatalogs,
   fetchFichasEntry,
-  fetchJson,
   fetchSantsTVSeriesEpisodesFor,
+  fetchStremioJson,
   fetchStremioMetaEpisodes,
   fetchNixplayMovieFallback,
   fetchText,
   fetchTmdbIdFromFichas,
   findStremioTitleMatch,
   loadSantsTVCatalogs,
+  mapStremioCatalogMetaToItem,
   resolveItemSources,
   resolveStremioSources,
+  stremioStreamUrl,
+  stremioTypeForItem,
 } from './services/streamingApi';
 import {
   fetchXtreamCatalogs,
@@ -448,34 +451,39 @@ export default function App(): React.ReactElement {
       const addonMovies: MediaItem[] = [];
       const addonSeries: MediaItem[] = [];
       const addonChannels: MediaItem[] = [];
+      const addonChannelCategories: Category[] = [];
       for (const addon of stremioAddons.filter((a) => useStremio && a.enabled)) {
         for (const cat of addon.catalogs) {
-          if (cat.type !== 'movie' && cat.type !== 'series') continue;
+          // Catálogos `tv` são canais ao vivo (ex.: Fenix TV, com
+          // "Fenix TV" e "Eventos Ao Vivo"): antes eram ignorados e o
+          // addon devolvia zero itens.
+          if (cat.type !== 'movie' && cat.type !== 'series' && cat.type !== 'tv') continue;
           try {
-            const data = (await fetchJson(`${addon.baseUrl}/catalog/${cat.type}/${cat.id}.json`, 8000)) as {
+            const data = (await fetchStremioJson(
+              `${addon.baseUrl}/catalog/${cat.type}/${cat.id}.json`,
+              8000
+            )) as {
               metas?: Array<Record<string, unknown>>;
             };
             for (const meta of data.metas || []) {
-              const id = String(meta.id || '');
-              const name = String(meta.name || '');
-              if (!id || !name) continue;
-              const item: MediaItem = {
-                id: `stremio:${addon.id}:${id}`,
-                stream_id: `stremio:${addon.id}:${id}`,
-                name,
-                cover: typeof meta.poster === 'string' ? meta.poster : '',
-                stream_icon: typeof meta.poster === 'string' ? meta.poster : '',
-                year: typeof meta.year === 'number' ? String(meta.year) : undefined,
-                genre: Array.isArray(meta.genres) ? (meta.genres as string[]).join(', ') : undefined,
-                description: typeof meta.description === 'string' ? meta.description : undefined,
-                addon_id: addon.id,
-                addon_name: addon.name,
-                _view: cat.type === 'movie' ? 'filmes' : 'series',
-                _srcType: cat.type === 'movie' ? 'movie' : 'series',
-                _srcId: id,
-              };
+              const item = mapStremioCatalogMetaToItem(addon, cat, meta);
+              if (!item) continue;
               if (cat.type === 'movie') addonMovies.push(item);
-              else addonSeries.push(item);
+              else if (cat.type === 'series') addonSeries.push(item);
+              else {
+                addonChannels.push(item);
+                const categoryId = String(item.category_id || '');
+                if (
+                  categoryId &&
+                  !addonChannelCategories.some((c) => String(c.category_id) === categoryId)
+                ) {
+                  addonChannelCategories.push({
+                    category_id: categoryId,
+                    category_name: String(item.category_name || addon.name),
+                    parent_id: 0,
+                  });
+                }
+              }
             }
           } catch {
             // Catálogo do addon sem resposta: ignora sem quebrar o resto.
@@ -494,7 +502,11 @@ export default function App(): React.ReactElement {
       if (addonMovies.length || addonSeries.length || addonChannels.length) {
         merged = {
           ...merged,
-          canais: { ...merged.canais, items: [...merged.canais.items, ...addonChannels] },
+          canais: {
+            ...merged.canais,
+            categories: [...merged.canais.categories, ...addonChannelCategories],
+            items: [...merged.canais.items, ...addonChannels],
+          },
           filmes: { ...merged.filmes, items: [...merged.filmes.items, ...addonMovies] },
           series: { ...merged.series, items: [...merged.series.items, ...addonSeries] },
         };
@@ -745,9 +757,12 @@ export default function App(): React.ReactElement {
       const addon = stremioAddons.find((a) => a.id === addonItem.addon_id && a.enabled);
       if (!addon) return [];
       try {
-        const type = addonItem._srcType === 'series' ? 'series' : 'movie';
-        const data = (await fetchJson(
-          `${addon.baseUrl}/stream/${type}/${addonItem._srcId || itemId(addonItem)}.json`,
+        const data = (await fetchStremioJson(
+          stremioStreamUrl(
+            addon.baseUrl,
+            stremioTypeForItem(addonItem),
+            addonItem._srcId || itemId(addonItem)
+          ),
           10000
         )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean } }> };
         return resolveStremioSources(data.streams || []);
@@ -929,7 +944,7 @@ export default function App(): React.ReactElement {
           episodeSources = [];
         } else if (addon && !disabledServers.has(addonServerKey('stremio', addonId))) {
           try {
-            const data = (await fetchJson(
+            const data = (await fetchStremioJson(
               `${addon.baseUrl}/stream/series/${streamId}.json`,
               10000
             )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean } }> };
