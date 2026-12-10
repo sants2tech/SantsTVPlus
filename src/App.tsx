@@ -764,7 +764,7 @@ export default function App(): React.ReactElement {
             addonItem._srcId || itemId(addonItem)
           ),
           10000
-        )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean } }> };
+        )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean; proxyHeaders?: { request?: Record<string, unknown> } } }> };
         return resolveStremioSources(data.streams || []);
       } catch {
         return [];
@@ -947,7 +947,7 @@ export default function App(): React.ReactElement {
             const data = (await fetchStremioJson(
               `${addon.baseUrl}/stream/series/${streamId}.json`,
               10000
-            )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean } }> };
+            )) as { streams?: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean; proxyHeaders?: { request?: Record<string, unknown> } } }> };
             const rawStreams = resolveStremioSources(data.streams || []);
             episodeSources = filterSourcesByServers(rawStreams, disabledServers);
             sources = episodeSources;

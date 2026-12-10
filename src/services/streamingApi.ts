@@ -37,6 +37,7 @@ import { buildEmbedStreamSources, mapEmbedTVChannelsResponse, mapEmbedTVEventsRe
 import { normalizeChannelName, parseEPGJSON } from '../utils/epg';
 import { getFallbackChannels, getFallbackEvents, buildFallbackEPGMap } from '../utils/iptvFallback';
 import { buildRankedSources } from '../utils/catalog';
+import type { RawStremioStream } from '../utils/catalog';
 import {
   DEFAULT_SANTSTV_CHANNELS_URL,
   DEFAULT_SANTSTV_VOD_URL,
@@ -54,7 +55,7 @@ import {
   type SantsTVIndice,
 } from '../utils/santstvParser';
 import { nixplayMovieUrl, nixplaySeriesUrl, probeNixplayUrl } from '../utils/nixplay';
-import { buildProxyUrl, proxySourceUrl, proxyStreamUrl } from '../utils/streamProxy';
+import { buildProxyUrl, proxySourceUrl } from '../utils/streamProxy';
 import { filterSourcesByServers, isItemBlockedByAddonServer } from '../utils/servers';
 
 const FETCH_TIMEOUT_MS = 12000;
@@ -912,13 +913,17 @@ export function resolveItemSources(
   }));
 }
 
-/** Fontes de um stream Stremio (addon), ordenadas e com http via proxy. */
-export function resolveStremioSources(
-  streams: Array<{ url?: string; name?: string; title?: string; description?: string; behaviorHints?: { notWebReady?: boolean } }>
-): StreamSource[] {
+/**
+ * Fontes de um stream Stremio (addon), ordenadas, com a URL crua e os
+ * cabeçalhos do addon (`behaviorHints.proxyHeaders.request`: Referer e
+ * User-Agent validados). O player aplica o proxy UMA vez
+ * (`proxySourceUrl`): fonte protegida passa pelo /api/proxy com os
+ * cabeçalhos, http passa pelo proxy sem eles, https simples fica direta.
+ * NÃO pré-proxiar aqui — uma URL já do proxy voltaria a ser embrulhada.
+ */
+export function resolveStremioSources(streams: RawStremioStream[]): StreamSource[] {
   return buildRankedSources(streams).map((s) => ({
     ...s,
-    url: proxyStreamUrl(s.url),
     kind: 'video' as const,
   }));
 }

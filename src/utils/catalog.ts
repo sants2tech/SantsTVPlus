@@ -1,5 +1,6 @@
 import type { CatalogMap, Category, MediaItem, MediaKind, StreamSource } from '../types/media';
 import { channelLogoFor } from './channelLogos';
+import { validateProxyReferer, validateProxyUserAgent } from './streamProxy';
 
 export const adultCategoryRegex =
   /adult(?:o|a|os|as|s)?|\b(?:18\s*\+|\+\s*18|mais\s*18)\b|\bxxx+\b|\b(?:porn|porno|pornografia|pornô|hentai)\b|\b(?:er[oó]tic|erotic|sensual|sexo|sexual|nude|nudes|nudist|naked)\w*|\b(?:onlyfans|olyfans|fansly)\b|\b(?:safada|safados|ninfeta|tarado|tarados|masturb|fetiche|fetish|prostitut|acompanhante)\w*|\bhot\s*(?:club|girls?|videos?)\b/i;
@@ -227,7 +228,39 @@ export interface RawStremioStream {
   name?: string;
   title?: string;
   description?: string;
-  behaviorHints?: { notWebReady?: boolean };
+  behaviorHints?: {
+    notWebReady?: boolean;
+    /** Cabeçalhos que o addon pede ao buscar o stream (ex.: Fenix TV). */
+    proxyHeaders?: { request?: Record<string, unknown> };
+  };
+}
+
+/**
+ * Cabeçalhos de um stream Stremio (`behaviorHints.proxyHeaders.request`):
+ * só `Referer` e `User-Agent` são aproveitados — e só depois de validados
+ * (mesma regra do proxy: sem Origin, sem cabeçalhos arbitrários, sem
+ * endereços privados). Qualquer outro campo é ignorado. A busca é
+ * insensível a maiúsculas/minúsculas no nome do cabeçalho.
+ */
+export function extractStremioProxyHeaders(stream: RawStremioStream): {
+  referer?: string;
+  userAgent?: string;
+} {
+  const request = stream?.behaviorHints?.proxyHeaders?.request;
+  if (!request || typeof request !== 'object') return {};
+  const out: { referer?: string; userAgent?: string } = {};
+  for (const [key, value] of Object.entries(request)) {
+    const lower = String(key).toLowerCase();
+    if (lower === 'referer' && !out.referer) {
+      const ref = validateProxyReferer(value);
+      if (ref) out.referer = ref;
+    } else if (lower === 'user-agent' && !out.userAgent) {
+      const ua = validateProxyUserAgent(value);
+      if (ua) out.userAgent = ua;
+    }
+    // Origin e tudo o resto: ignorado — o proxy não precisa deles.
+  }
+  return out;
 }
 
 export function rankStreamSources(streams: RawStremioStream[]): RawStremioStream[] {
@@ -260,6 +293,7 @@ export function buildRankedSources(streams: RawStremioStream[]): StreamSource[] 
   return rankStreamSources(streams).map((s, i) => ({
     url: String(s.url),
     label: formatSourceLabel(s, i),
+    ...extractStremioProxyHeaders(s),
   }));
 }
 
